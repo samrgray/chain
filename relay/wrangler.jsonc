@@ -9,21 +9,26 @@
       "binding": "DB",
       "database_name": "chain",
       // Filled in when the database is created.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "2a2bf1c5-a022-4e06-8d2a-1ea4ee223362",
       "migrations_dir": "migrations"
     }
   ],
   "durable_objects": {
     "bindings": [
       { "name": "CONVERSATION", "class_name": "Conversation" },
-      { "name": "MAILBOX", "class_name": "Mailbox" },
-      { "name": "BLOBS", "class_name": "BlobStore" }
+      { "name": "MAILBOX", "class_name": "Mailbox" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["Conversation", "Mailbox", "BlobStore"] }
+    { "tag": "v1", "new_sqlite_classes": ["Conversation", "Mailbox"] }
   ],
+  "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "chain-attachments" }],
   "vars": {
+    // Hard caps that keep Chain inside R2’s free tier, which is shared with
+    // other buckets on the account (10 GB storage, 1M writes, 10M reads/month).
+    "ATTACHMENT_STORAGE_CAP_BYTES": "6000000000",
+    "ATTACHMENT_MONTHLY_UPLOADS_CAP": "300000",
+    "ATTACHMENT_MONTHLY_DOWNLOADS_CAP": "3000000",
     "APNS_TOPIC": "com.samrgray.chain",
     "APNS_HOST": "api.push.apple.com"
   }

@@ -69,7 +69,7 @@ class TestAccount {
 
 beforeEach(async () => {
   // Storage persists across tests in this runner; start each from empty.
-  const tables = ["welcomes", "key_packages", "conversation_members", "conversations", "backups", "challenges", "devices", "invites", "users"];
+  const tables = ["attachments", "usage_counters", "welcomes", "key_packages", "conversation_members", "conversations", "backups", "challenges", "devices", "invites", "users"];
   await env.DB.batch(tables.map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
 });
 
@@ -241,6 +241,29 @@ describe("attachments", () => {
     const got = new Uint8Array(await down.arrayBuffer());
     expect(got.length).toBe(big.length);
     expect(got[2_499_999]).toBe(big[2_499_999]);
+  });
+
+  it("refuses uploads past the storage cap and the monthly caps", async () => {
+    const { samToken } = await twoPeople();
+    const up = (n: number) =>
+      SELF.fetch(`${BASE}/v1/blobs`, { method: "POST", headers: { authorization: `Bearer ${samToken}` }, body: new Uint8Array(n) });
+    const a = await up(2_500_000);
+    expect(a.status).toBe(200);
+    expect((await up(2_500_000)).status).toBe(200);
+    // 5 MB stored; another 2.5 MB would pass the 6 MB cap.
+    expect((await up(2_500_000)).status).toBe(507);
+    // Third upload this month is allowed by count, the fourth is not.
+    expect((await up(10)).status).toBe(200);
+    expect((await up(10)).status).toBe(507);
+
+    const { id } = (await a.json()) as { id: string };
+    const get = () => SELF.fetch(`${BASE}/v1/blobs/${id}`, { headers: { authorization: `Bearer ${samToken}` } });
+    for (let i = 0; i < 4; i++) expect((await get()).status).toBe(200);
+    expect((await get()).status).toBe(429);
+
+    const usage = await call("GET", "/v1/usage", undefined, samToken);
+    expect(usage.body.uploads.count).toBe(3);
+    expect(usage.body.attachments.bytes).toBe(5_000_010);
   });
 });
 

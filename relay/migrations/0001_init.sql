@@ -75,3 +75,19 @@ CREATE TABLE backups (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, label)
 );
+
+-- Encrypted attachments live in R2; this tracks sizes for the storage cap.
+CREATE TABLE attachments (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- Monthly operation counts (period = 'YYYY-MM', UTC) for the R2 caps.
+CREATE TABLE usage_counters (
+  period TEXT NOT NULL,
+  name TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  PRIMARY KEY (period, name)
+);

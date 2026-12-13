@@ -17,6 +17,7 @@
 
 - One Durable Object per conversation: holds WebSocket connections (hibernating), orders messages, and accepts at most one commit per epoch. A client whose commit loses discards it, processes the winner, and retries.
 - Stores ciphertext only: messages, welcomes, key packages, sealed backups, encrypted attachments (R2).
+- Hard caps keep attachments inside R2’s free tier (shared with other buckets on the account): 6 GB stored, 300k uploads and 3M downloads per month. Past a cap, uploads fail with 507 and downloads with 429 until next month. `GET /v1/usage` shows current use.
 - Push notifications carry ciphertext; the phone decrypts before showing anything.
 
 ## Known gaps (to do)

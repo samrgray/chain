@@ -140,46 +140,4 @@ export class Mailbox extends DurableObject<Env> {
   }
 }
 
-const CHUNK = 1_000_000; // Durable Object SQLite rows max out at 2 MB.
 export const MAX_BLOB_BYTES = 25_000_000;
-
-/**
- * Encrypted attachments (photos, files). Clients encrypt with a random key
- * that travels inside the MLS message; this only ever sees ciphertext.
- * Stored here instead of R2 so the free plan needs nothing extra enabled.
- */
-export class BlobStore extends DurableObject<Env> {
-  private sql: SqlStorage;
-
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    this.sql = ctx.storage.sql;
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS chunks (id TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, idx));
-    `);
-  }
-
-  put(id: string, owner: string, bytes: ArrayBuffer, at: number): void {
-    const u = new Uint8Array(bytes);
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("INSERT INTO blobs (id, owner, size, created_at) VALUES (?, ?, ?, ?)", id, owner, u.length, at);
-      for (let i = 0, idx = 0; i < u.length; i += CHUNK, idx++) {
-        this.sql.exec("INSERT INTO chunks (id, idx, data) VALUES (?, ?, ?)", id, idx, u.slice(i, i + CHUNK));
-      }
-    });
-  }
-
-  get(id: string): ArrayBuffer | null {
-    const meta = this.sql.exec<{ size: number }>("SELECT size FROM blobs WHERE id = ?", id).toArray()[0];
-    if (!meta) return null;
-    const out = new Uint8Array(meta.size);
-    let o = 0;
-    for (const row of this.sql.exec<{ data: ArrayBuffer }>("SELECT data FROM chunks WHERE id = ? ORDER BY idx", id)) {
-      const c = new Uint8Array(row.data);
-      out.set(c, o);
-      o += c.length;
-    }
-    return out.buffer;
-  }
-}

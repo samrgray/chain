@@ -19,7 +19,7 @@ import {
   sha256,
 } from "./util";
 
-export { BlobStore, Conversation, Mailbox } from "./objects";
+export { Conversation, Mailbox } from "./objects";
 
 interface Device {
   id: string;
@@ -527,19 +527,69 @@ route("GET", "/v1/backups", true, async (_req, env, _ctx, _p, d) => {
 });
 
 // ---------- attachments ----------
+//
+// Ciphertext only: clients encrypt each file with a random key that travels
+// inside the MLS message. Caps keep usage inside R2’s free tier; past them,
+// uploads fail with 507 and downloads with 429 until next month.
+
+function period(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+/** Atomically counts one operation; returns false if it would pass the cap. */
+async function takeQuota(env: Env, name: string, cap: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `INSERT INTO usage_counters (period, name, value) VALUES (?1, ?2, 1)
+     ON CONFLICT(period, name) DO UPDATE SET value = value + 1
+     WHERE value < ?3
+     RETURNING value`,
+  )
+    .bind(period(), name, cap)
+    .first<{ value: number }>();
+  return row !== null && row.value <= cap;
+}
 
 route("POST", "/v1/blobs", true, async (req, env, _ctx, _p, d) => {
   const len = Number(req.headers.get("content-length") ?? 0);
   if (len > MAX_BLOB_BYTES) throw new HttpError(413, "attachment too large");
   const bytes = await req.arrayBuffer();
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_BLOB_BYTES) throw new HttpError(413, "attachment too large or empty");
+
+  const stored = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM attachments").first<{ total: number }>();
+  if ((stored?.total ?? 0) + bytes.byteLength > Number(env.ATTACHMENT_STORAGE_CAP_BYTES)) {
+    throw new HttpError(507, "attachment storage is full");
+  }
+  if (!(await takeQuota(env, "uploads", Number(env.ATTACHMENT_MONTHLY_UPLOADS_CAP)))) {
+    throw new HttpError(507, "monthly attachment upload limit reached");
+  }
+
   const id = b64encode(randomBytes(18)).replace(/\+/g, "-").replace(/\//g, "_");
-  await env.BLOBS.get(env.BLOBS.idFromName("blobs")).put(id, d!.user_id, bytes, now());
+  await env.ATTACHMENTS.put(id, bytes);
+  await env.DB.prepare("INSERT INTO attachments (id, owner, size, created_at) VALUES (?, ?, ?, ?)")
+    .bind(id, d!.user_id, bytes.byteLength, now())
+    .run();
   return json({ id, size: bytes.byteLength });
 });
 
 route("GET", "/v1/blobs/([A-Za-z0-9_-]{24})", true, async (_req, env, _ctx, [id]) => {
-  const bytes = await env.BLOBS.get(env.BLOBS.idFromName("blobs")).get(id);
-  if (!bytes) throw new HttpError(404, "no such attachment");
-  return new Response(bytes, { headers: { "content-type": "application/octet-stream", "cache-control": "private, max-age=31536000, immutable" } });
+  if (!(await takeQuota(env, "downloads", Number(env.ATTACHMENT_MONTHLY_DOWNLOADS_CAP)))) {
+    throw new HttpError(429, "monthly attachment download limit reached");
+  }
+  const obj = await env.ATTACHMENTS.get(id);
+  if (!obj) throw new HttpError(404, "no such attachment");
+  return new Response(obj.body, {
+    headers: { "content-type": "application/octet-stream", "cache-control": "private, max-age=31536000, immutable" },
+  });
+});
+
+route("GET", "/v1/usage", true, async (_req, env) => {
+  const stored = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total, COUNT(*) AS n FROM attachments").first<{ total: number; n: number }>();
+  const counters = await env.DB.prepare("SELECT name, value FROM usage_counters WHERE period = ?").bind(period()).all<{ name: string; value: number }>();
+  const c = Object.fromEntries(counters.results.map((r) => [r.name, r.value]));
+  return json({
+    period: period(),
+    attachments: { count: stored?.n ?? 0, bytes: stored?.total ?? 0, cap_bytes: Number(env.ATTACHMENT_STORAGE_CAP_BYTES) },
+    uploads: { count: c.uploads ?? 0, cap: Number(env.ATTACHMENT_MONTHLY_UPLOADS_CAP) },
+    downloads: { count: c.downloads ?? 0, cap: Number(env.ATTACHMENT_MONTHLY_DOWNLOADS_CAP) },
+  });
 });
