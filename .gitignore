@@ -1,0 +1,9 @@
+target/
+node_modules/
+.wrangler/
+.expo/
+dist/
+*.xcframework/
+ios/build/
+.DS_Store
+.dev.vars

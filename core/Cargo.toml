@@ -1,0 +1,34 @@
+[package]
+name = "chain-core"
+version = "0.1.0"
+edition = "2021"
+description = "Chain’s shared end-to-end encryption core: MLS groups, account and device keys, recovery backups."
+publish = false
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+name = "chain_core"
+
+[dependencies]
+openmls = "0.9.2"
+openmls_rust_crypto = "0.6"
+openmls_basic_credential = "0.6"
+openmls_memory_storage = "0.6"
+openmls_traits = "0.6"
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
+argon2 = "0.5.3"
+chacha20poly1305 = "0.10.1"
+bip39 = { version = "2.1", features = ["rand"] }
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+base64 = "0.22"
+zeroize = "1"
+uniffi = { version = "0.29", features = ["cli"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
