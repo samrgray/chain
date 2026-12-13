@@ -1,0 +1,12 @@
+{
+  "cert": {
+    "account_public_key": "GX9rI+FshTLGq8g4+s1ep4m+DHaykgM0A5v6iz02jWE=",
+    "device_id": "device-vector-1",
+    "device_signature_key": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=",
+    "issued_at": 1765000000,
+    "signature": "8CsOBw6gX8SOdDdwYsogYjuFINvb+MdXq6wH76HDqq82IhHLCKpalhkjheoQUxIZTk2TUkKd1PcOBadrDMwBDg==",
+    "user_id": "user-vector-1"
+  },
+  "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+  "registration_signature": "RwPvXxKxKWQ32G2WLJLUSQ0MvpHdqLGe4vQIAnUxX2yaF+LHDj4wig0zeg7IIu01cf9JbmxwC+m49Aq7qit7Cg=="
+}

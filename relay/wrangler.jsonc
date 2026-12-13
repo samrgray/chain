@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chain-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chain",
+      // Filled in when the database is created.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "CONVERSATION", "class_name": "Conversation" },
+      { "name": "MAILBOX", "class_name": "Mailbox" },
+      { "name": "BLOBS", "class_name": "BlobStore" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Conversation", "Mailbox", "BlobStore"] }
+  ],
+  "vars": {
+    "APNS_TOPIC": "com.samrgray.chain",
+    "APNS_HOST": "api.push.apple.com"
+  }
+  // Secrets (wrangler secret put): BOOTSTRAP_INVITE, APNS_KEY_ID, APNS_TEAM_ID, APNS_PRIVATE_KEY
+}

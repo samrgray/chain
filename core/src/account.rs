@@ -62,6 +62,22 @@ impl AccountKey {
         self.signing.verifying_key().to_bytes().to_vec()
     }
 
+    /// Proves to the relay that the caller holds this account key, so it may
+    /// register `device_id`. `nonce` is a one-time challenge from the relay.
+    /// Certificates alone can’t serve as proof: they are public inside key
+    /// packages and could be replayed.
+    pub fn sign_device_registration(
+        &self,
+        user_id: String,
+        device_id: String,
+        nonce: Vec<u8>,
+    ) -> Vec<u8> {
+        self.signing
+            .sign(&registration_message(&user_id, &device_id, &nonce))
+            .to_bytes()
+            .to_vec()
+    }
+
     /// Signs a certificate for one of this person’s devices.
     pub fn certify_device(
         &self,
@@ -180,6 +196,19 @@ pub fn account_fingerprint(account_public_key: Vec<u8>) -> Result<String> {
         groups.push(format!("{:05}", v % 100_000));
     }
     Ok(groups.join(" "))
+}
+
+/// Byte layout shared with the relay (relay/src/crypto.ts):
+/// "chain-device-registration-v1" || u32 len || user_id || u32 len || device_id || nonce
+pub(crate) fn registration_message(user_id: &str, device_id: &str, nonce: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(128);
+    m.extend_from_slice(b"chain-device-registration-v1");
+    for field in [user_id.as_bytes(), device_id.as_bytes()] {
+        m.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        m.extend_from_slice(field);
+    }
+    m.extend_from_slice(nonce);
+    m
 }
 
 fn cert_message(
