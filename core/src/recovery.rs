@@ -48,6 +48,20 @@ pub fn generate_recovery_phrase() -> String {
         .to_string()
 }
 
+/// The account’s user ID, derived from the recovery phrase, so the 24 words
+/// alone are enough to recover: nobody has to remember an account name.
+/// 16 URL-safe characters (96 bits).
+#[uniffi::export]
+pub fn recovery_user_id(phrase: String) -> Result<String> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let m = parse_phrase(&phrase)?;
+    let entropy = Zeroizing::new(m.to_entropy());
+    let hk = Hkdf::<Sha256>::new(Some(b"chain-user-id-v1"), &entropy);
+    let mut id = [0u8; 12];
+    hk.expand(b"user-id", &mut id).map_err(crypto)?;
+    Ok(URL_SAFE_NO_PAD.encode(id))
+}
+
 /// Checks a phrase someone typed: right words, right count, valid checksum.
 /// Case and extra spaces are ignored.
 #[uniffi::export]
@@ -184,6 +198,16 @@ mod tests {
             let _ = is_valid_recovery_phrase(swapped);
         }
         assert!(!is_valid_recovery_phrase("abandon ".repeat(12)));
+    }
+
+    #[test]
+    fn user_id_comes_from_the_phrase() {
+        let p = generate_recovery_phrase();
+        let id = recovery_user_id(p.clone()).unwrap();
+        assert_eq!(id.len(), 16);
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert_eq!(id, recovery_user_id(p.to_uppercase()).unwrap());
+        assert_ne!(id, recovery_user_id(generate_recovery_phrase()).unwrap());
     }
 
     #[test]

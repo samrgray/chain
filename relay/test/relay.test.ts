@@ -176,6 +176,7 @@ describe("conversations", () => {
 
     const welcomes = await call("GET", "/v1/welcomes", undefined, anaToken);
     expect(welcomes.body.welcomes).toHaveLength(1);
+    expect(welcomes.body.welcomes[0].seq).toBe(1);
     await call("POST", "/v1/welcomes/ack", { ids: [welcomes.body.welcomes[0].id] }, anaToken);
     expect((await call("GET", "/v1/welcomes", undefined, anaToken)).body.welcomes).toHaveLength(0);
 

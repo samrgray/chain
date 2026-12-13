@@ -63,6 +63,8 @@ CREATE TABLE welcomes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   device_id TEXT NOT NULL REFERENCES devices(id),
   conversation_id TEXT NOT NULL,
+  -- Sequence number of the commit that added the device; it reads from there.
+  seq INTEGER NOT NULL,
   data TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );

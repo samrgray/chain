@@ -392,9 +392,9 @@ route("POST", "/v1/conversations/([A-Za-z0-9_-]+)/messages", true, async (req, e
       await env.DB.batch(
         welcomedDevices.map((dev) =>
           env.DB.prepare(
-            `INSERT INTO welcomes (device_id, conversation_id, data, created_at)
-             SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)`,
-          ).bind(dev, id, wdata, now(), dev),
+            `INSERT INTO welcomes (device_id, conversation_id, seq, data, created_at)
+             SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)`,
+          ).bind(dev, id, result.seq, wdata, now(), dev),
         ),
       );
     }
@@ -420,7 +420,7 @@ route("GET", "/v1/conversations/([A-Za-z0-9_-]+)/messages", true, async (req, en
 });
 
 route("GET", "/v1/welcomes", true, async (_req, env, _ctx, _p, d) => {
-  const rows = await env.DB.prepare("SELECT id, conversation_id, data, created_at FROM welcomes WHERE device_id = ? ORDER BY id")
+  const rows = await env.DB.prepare("SELECT id, conversation_id, seq, data, created_at FROM welcomes WHERE device_id = ? ORDER BY id")
     .bind(d!.id)
     .all();
   return json({ welcomes: rows.results });
