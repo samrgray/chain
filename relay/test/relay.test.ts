@@ -100,6 +100,16 @@ describe("signatures from the Rust core", () => {
 });
 
 describe("sign-up and devices", () => {
+  it("makes the first person admin even with a database invite", async () => {
+    await env.DB.prepare("INSERT INTO invites (code_hash, created_at) VALUES (?, 0)")
+      .bind(b64encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("SEED-CODE")))))
+      .run();
+    const first = await TestAccount.create("user-first-01");
+    const r = await first.signup("SEED-CODE", "First", "dev-first-001");
+    expect(r.status).toBe(200);
+    expect(r.body.is_admin).toBe(true);
+  });
+
   it("bootstraps the first admin and then requires invites", async () => {
     const { invite, samToken } = await twoPeople();
     const me = await call("GET", "/v1/me", undefined, samToken);

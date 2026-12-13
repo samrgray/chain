@@ -1,0 +1,80 @@
+# XcodeGen spec: the Xcode project is generated from this file (`xcodegen` in
+# this folder). The Rust core arrives as ChainCoreFFI.xcframework plus
+# Generated/chain_core.swift, built by core/build-ios.sh before generating.
+name: Chain
+options:
+  bundleIdPrefix: com.samrgray
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: X9HK35B499
+targets:
+  Chain:
+    type: application
+    platform: iOS
+    sources:
+      - path: Chain
+      - path: Shared
+      - path: Generated
+    dependencies:
+      - framework: ChainCoreFFI.xcframework
+        embed: false
+      - target: NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.samrgray.chain
+        PRODUCT_NAME: Chain
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Chain/Chain.entitlements
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Chain
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
+        # Chain implements standard encryption (MLS) beyond what iOS provides,
+        # so it declares encryption; export compliance is answered in App Store Connect.
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: YES
+        OTHER_LDFLAGS: "$(inherited) -lc++"
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationService
+      - path: Shared
+      - path: Generated
+    dependencies:
+      - framework: ChainCoreFFI.xcframework
+        embed: false
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: Chain
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.samrgray.chain.NotificationService
+        PRODUCT_NAME: NotificationService
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: NotificationService/NotificationService.entitlements
+        SKIP_INSTALL: YES
+        OTHER_LDFLAGS: "$(inherited) -lc++"
+schemes:
+  Chain:
+    build:
+      targets:
+        Chain: all
+    run:
+      config: Debug
+    archive:
+      config: Release

@@ -3,6 +3,8 @@
   "name": "chain-relay",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
   "observability": { "enabled": true },
   "d1_databases": [
     {
@@ -30,7 +32,11 @@
     "ATTACHMENT_MONTHLY_UPLOADS_CAP": "300000",
     "ATTACHMENT_MONTHLY_DOWNLOADS_CAP": "3000000",
     "APNS_TOPIC": "com.samrgray.chain",
-    "APNS_HOST": "api.push.apple.com"
+    "APNS_HOST": "api.push.apple.com",
+    // The “Chain push” key: production only, restricted to com.samrgray.chain.
+    "APNS_KEY_ID": "X774Y87Z74",
+    "APNS_TEAM_ID": "X9HK35B499"
   }
-  // Secrets (wrangler secret put): BOOTSTRAP_INVITE, APNS_KEY_ID, APNS_TEAM_ID, APNS_PRIVATE_KEY
+  // Secrets (dashboard or `wrangler secret put`): APNS_PRIVATE_KEY (the .p8 file’s contents),
+  // and optionally BOOTSTRAP_INVITE.
 }

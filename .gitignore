@@ -7,3 +7,6 @@ dist/
 ios/build/
 .DS_Store
 .dev.vars
+ios/Generated/
+ios/*.xcodeproj/
+ios/build/

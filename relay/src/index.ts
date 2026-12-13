@@ -131,12 +131,14 @@ route("POST", "/v1/signup", false, async (req, env) => {
   const nonce = await consumeChallenge(env, body.nonce);
   await verifyRegistration(cert, nonce, body.registration_signature, null);
 
+  // The first person to sign up becomes the admin, whether they use the
+  // optional BOOTSTRAP_INVITE secret or an invite inserted into the database.
   const anyUser = await env.DB.prepare("SELECT 1 FROM users LIMIT 1").first();
-  let isAdmin = 0;
+  const isAdmin = anyUser ? 0 : 1;
   const codeHash = await sha256b64(code);
   const stmts: D1PreparedStatement[] = [];
   if (!anyUser && env.BOOTSTRAP_INVITE && timingSafeEqual(await sha256(code), await sha256(env.BOOTSTRAP_INVITE))) {
-    isAdmin = 1;
+    // Bootstrap code: no invite row needed.
   } else {
     const claimed = await env.DB.prepare(
       "UPDATE invites SET used_by = ?, used_at = ? WHERE code_hash = ? AND used_by IS NULL",
