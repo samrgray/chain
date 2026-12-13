@@ -373,6 +373,9 @@ route("POST", "/v1/conversations/([A-Za-z0-9_-]+)/messages", true, async (req, e
   if (!Number.isSafeInteger(epoch) || (epoch as number) < 0) throw new HttpError(400, "invalid epoch");
   const data = requireString(body.data, "data", 1_500_000);
   b64decode(data);
+  // Receipts and typing indicators set push: false so they never show a
+  // notification (the extension can’t suppress one once it arrives).
+  const push = kind === "app" && body.push !== false;
 
   const conv = env.CONVERSATION.get(env.CONVERSATION.idFromName(id));
   const result = await conv.append(kind, d!.id, epoch as number, data, now());
@@ -397,7 +400,7 @@ route("POST", "/v1/conversations/([A-Za-z0-9_-]+)/messages", true, async (req, e
     }
   }
 
-  ctx.waitUntil(fanOut(env, id, d!.id, result.seq, kind, data, welcomedDevices));
+  ctx.waitUntil(fanOut(env, id, d!.id, result.seq, push, data, welcomedDevices));
   return json({ seq: result.seq, epoch: result.epoch });
 });
 
@@ -449,7 +452,7 @@ async function fanOut(
   conversationId: string,
   senderDevice: string,
   seq: number,
-  kind: "app" | "commit",
+  push: boolean,
   data: string,
   welcomed: string[],
 ): Promise<void> {
@@ -462,10 +465,10 @@ async function fanOut(
     [...targets].map(async (devId) => {
       const box = env.MAILBOX.get(env.MAILBOX.idFromName(devId));
       await box.notify(welcomed.includes(devId) ? welcomeNudge : nudge).catch(() => 0);
-      // Only app messages make a visible notification. Always push: a socket
+      // Only visible messages notify. Always push: a socket
       // may look open while iOS has already suspended the app.
       const dev = devices.find((x) => x.device_id === devId);
-      if (kind === "app" && dev?.push_token) {
+      if (push && dev?.push_token) {
         const outcome = await sendPush(env, { ...dev, push_token: dev.push_token }, conversationId, seq, data);
         if (outcome === "unregistered") {
           await env.DB.prepare("UPDATE devices SET push_token = NULL WHERE id = ?").bind(devId).run();

@@ -18,6 +18,7 @@ pub mod account;
 pub mod error;
 pub mod mls;
 pub mod recovery;
+pub mod store;
 
 pub use account::{AccountKey, DeviceCertificate};
 pub use error::ChainError;
