@@ -68,7 +68,7 @@ struct ConversationView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: m.outgoing ? .trailing : .leading)
-            .padding(m.outgoing ? .leading : .trailing, 48)
+            .padding(m.outgoing ? Edge.Set.leading : Edge.Set.trailing, 48)
             .padding(.top, showName ? 6 : 0)
         }
     }
