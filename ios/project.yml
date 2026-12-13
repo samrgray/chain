@@ -39,9 +39,9 @@ targets:
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
-        # Chain implements standard encryption (MLS) beyond what iOS provides,
-        # so it declares encryption; export compliance is answered in App Store Connect.
-        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: YES
+        # No ITSAppUsesNonExemptEncryption key on purpose: Chain implements its
+        # own standard encryption (MLS), so export compliance is answered in
+        # App Store Connect rather than declared here.
         OTHER_LDFLAGS: "$(inherited) -lc++"
   NotificationService:
     type: app-extension
