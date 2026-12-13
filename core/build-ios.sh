@@ -13,7 +13,7 @@ done
 
 # Bindings come from a host build; they’re the same for every platform.
 cargo build -p chain-core --release --lib
-HOST_LIB=$(ls target/release/libchain_core.dylib target/release/libchain_core.so 2>/dev/null | head -1)
+if [ -f target/release/libchain_core.dylib ]; then HOST_LIB=target/release/libchain_core.dylib; else HOST_LIB=target/release/libchain_core.so; fi
 rm -rf ios/Generated && mkdir -p ios/Generated
 cargo run -q -p chain-core --release --bin uniffi-bindgen -- generate --library "$HOST_LIB" \
   --language swift --out-dir target/swift-bindings --no-format
