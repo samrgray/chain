@@ -1,0 +1,118 @@
+name: iOS
+
+# Builds the Rust core and the iPhone app on GitHub’s Macs, signs them and
+# uploads to TestFlight. Runs on pushes to main that touch the app or the core.
+# Logs land on the ci-testflight branch.
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', 'core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testflight:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use the newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache Rust builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-ios-${{ hashFiles('Cargo.lock', 'core/Cargo.toml') }}
+          restore-keys: rust-ios-
+
+      - name: Build the Rust core for iPhone
+        run: |
+          mkdir -p ci-logs
+          core/build-ios.sh > ci-logs/rust.log 2>&1 \
+            || { tail -60 ci-logs/rust.log; grep -E "^error" ci-logs/rust.log | head -20 | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          tail -3 ci-logs/rust.log
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen >/dev/null
+          xcodegen generate
+
+      - name: Archive
+        working-directory: ios
+        run: |
+          set -o pipefail
+          BUILD=$(( ${{ github.run_number }} + 100 ))
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          # Built unsigned; the export signs it with Apple’s cloud-managed certificate.
+          xcodebuild -project Chain.xcodeproj -scheme Chain -configuration Release \
+            -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/Chain.xcarchive" \
+            DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-X9HK35B499}" CURRENT_PROJECT_VERSION="$BUILD" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive > ../ci-logs/archive.log 2>&1 \
+            || { grep -E "error:|Error|failed" ../ci-logs/archive.log | sort -u | head -40 | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+
+      - name: Sign and upload to TestFlight
+        if: env.ASC_KEY_ID != '' && env.ASC_KEY_P8 != ''
+        working-directory: ios
+        run: |
+          set -o pipefail
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s' "$ASC_KEY_P8" > "$KEY"
+          AUTH="-allowProvisioningUpdates -authenticationKeyPath $KEY -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+          # An unsigned archive carries no entitlements: give the extension and
+          # the app stand-in signatures with theirs (App Group, push); the
+          # export re-signs and keeps what the profiles allow.
+          APP="$RUNNER_TEMP/Chain.xcarchive/Products/Applications/Chain.app"
+          codesign --force --sign - --entitlements NotificationService/NotificationService.entitlements \
+            "$APP/PlugIns/NotificationService.appex"
+          codesign --force --sign - --entitlements Chain/Chain.entitlements "$APP"
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$DEVELOPMENT_TEAM</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Chain.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" $AUTH > ../ci-logs/export.log 2>&1 \
+            || { grep -E "error:|Error|failed" ../ci-logs/export.log | sort -u | head -20 | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          echo "Uploaded build $BUILD to TestFlight." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish logs to the ci-testflight branch
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/tf"
+          mkdir -p "$out"
+          cp ci-logs/*.log "$out/" 2>/dev/null || true
+          echo "${{ github.sha }} build ${BUILD:-?} ${{ job.status }}" > "$out/commit.txt"
+          cd "$out"
+          git init -q -b ci-testflight
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -qm "TestFlight logs for ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-testflight

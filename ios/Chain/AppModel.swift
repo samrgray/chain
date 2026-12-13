@@ -1,0 +1,255 @@
+import SwiftUI
+import UserNotifications
+
+@MainActor
+final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
+    enum Phase { case loading, onboarding, ready }
+
+    struct Row: Identifiable, Hashable {
+        var id: String
+        var title: String
+        var preview: String
+        var updatedAt: Date
+    }
+
+    @Published var phase: Phase = .loading
+    @Published var rows: [Row] = []
+    @Published var directory = Directory(users: [])
+    @Published var errorMessage: String?
+    @Published var isAdmin = false
+    /// Bumped after every sync so open conversations reload.
+    @Published var revision = 0
+    /// Conversation to open (from a tapped notification).
+    @Published var route: String?
+    /// The conversation on screen, so its notifications stay quiet.
+    var openConversation: String?
+
+    private(set) var engine: Engine?
+    private var socket: LiveSocket?
+    private var syncing = false
+    private var syncAgain = false
+
+    var userID: String? { Keychain.string(.userID) }
+    var deviceID: String? { Keychain.string(.deviceID) }
+
+    func start() {
+        guard phase == .loading else { return }
+        if let engine = Engine.load() {
+            self.engine = engine
+            phase = .ready
+            afterSignIn()
+        } else {
+            phase = .onboarding
+        }
+    }
+
+    // MARK: Onboarding
+
+    /// Creates the account and returns the recovery words. The app stays on
+    /// the onboarding screens until `finishOnboarding()`.
+    func signUp(name: String, invite: String) async throws -> [String] {
+        let (engine, phrase) = try await Engine.signUp(displayName: name, inviteCode: invite)
+        self.engine = engine
+        return phrase.split(separator: " ").map(String.init)
+    }
+
+    func recover(phrase: String) async throws {
+        engine = try await Engine.recover(phrase: phrase)
+        finishOnboarding()
+    }
+
+    func finishOnboarding() {
+        phase = .ready
+        afterSignIn()
+    }
+
+    private func afterSignIn() {
+        Task { await requestNotifications() }
+        connect()
+        Task { await refresh() }
+    }
+
+    // MARK: Sync
+
+    func refresh() async {
+        guard let engine else { return }
+        if syncing { syncAgain = true; return }
+        syncing = true
+        defer { syncing = false }
+        repeat {
+            syncAgain = false
+            do {
+                try await engine.syncAll()
+                errorMessage = nil
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            await reload()
+        } while syncAgain
+    }
+
+    func reload() async {
+        guard let engine else { return }
+        directory = Cache.directory()
+        let me = userID
+        rows = await engine.summaries().map { s in
+            Row(id: s.id,
+                title: Cache.title(for: s.id, me: me),
+                preview: s.lastMessage.map { preview($0) } ?? "",
+                updatedAt: Date(timeIntervalSince1970: TimeInterval(s.updatedAt)))
+        }
+        revision += 1
+    }
+
+    func nudge() { Task { await refresh() } }
+
+    func preview(_ m: StoredMessage) -> String {
+        if let text = m.decodedBody?.text { return m.outgoing ? "You: \(text)" : text }
+        return systemText(m) ?? ""
+    }
+
+    func systemText(_ m: StoredMessage) -> String? {
+        guard let s = m.systemBody else { return nil }
+        if s.type == "undecryptable" { return "A message couldn’t be decrypted." }
+        let me = userID
+        func names(_ certs: [SystemBody.SystemCert]?) -> [String] {
+            Array(Set((certs ?? []).map { $0.userId })).map { $0 == me ? "You" : directory.name($0) }.sorted()
+        }
+        let added = names(s.added), removed = names(s.removed)
+        var parts: [String] = []
+        if !added.isEmpty { parts.append("\(added.joined(separator: ", ")) added a device") }
+        if !removed.isEmpty { parts.append("\(removed.joined(separator: ", ")) removed a device") }
+        return parts.isEmpty ? nil : parts.joined(separator: ". ")
+    }
+
+    // MARK: Actions
+
+    func send(_ text: String, to conversationID: String) async {
+        guard let engine else { return }
+        do { try await engine.send(text: text, to: conversationID) } catch {
+            errorMessage = "Not sent yet. Chain will retry when it can reach the server."
+        }
+        await reload()
+    }
+
+    func startConversation(with userIDs: [String]) async throws -> String {
+        guard let engine else { throw EngineError.notSignedIn }
+        let id = try await engine.createConversation(with: userIDs)
+        await reload()
+        return id
+    }
+
+    func messages(_ conversationID: String) async -> [StoredMessage] {
+        guard let engine else { return [] }
+        let newestFirst = await engine.messages(conversationID)
+        return Array(newestFirst.reversed())
+    }
+
+    func loadAdminStatus() async {
+        guard let engine else { return }
+        struct Me: Decodable { struct U: Decodable { var isAdmin: Int }; var user: U }
+        if let me: Me = try? await engine.api.get("/v1/me") { isAdmin = me.user.isAdmin == 1 }
+    }
+
+    // MARK: Lifecycle and push
+
+    func becameActive() {
+        guard phase == .ready else { return }
+        connect()
+        nudge()
+    }
+
+    func enteredBackground() {
+        socket?.stop()
+        guard let engine else { return }
+        let id = UIApplication.shared.beginBackgroundTask(withName: "backup")
+        Task {
+            try? await engine.backUpHistory()
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+
+    private func connect() {
+        guard let engine else { return }
+        if socket == nil {
+            socket = LiveSocket(api: engine.api) { [weak self] in
+                Task { @MainActor in self?.nudge() }
+            }
+        }
+        socket?.start()
+    }
+
+    private func requestNotifications() async {
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        if granted { UIApplication.shared.registerForRemoteNotifications() }
+    }
+
+    func pushTokenReceived(_ token: String) {
+        guard let engine else { return }
+        Task { try? await engine.registerPushToken(token) }
+    }
+}
+
+/// The live connection: the relay sends a small nudge when something arrives,
+/// and the app syncs. Reconnects with backoff; pings keep it alive.
+final class LiveSocket: @unchecked Sendable {
+    private let api: API
+    private let onNudge: () -> Void
+    private var task: URLSessionWebSocketTask?
+    private var running = false
+    private var backoff: TimeInterval = 1
+    private var pingTimer: Timer?
+
+    init(api: API, onNudge: @escaping () -> Void) {
+        self.api = api
+        self.onNudge = onNudge
+    }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        open()
+    }
+
+    func stop() {
+        running = false
+        pingTimer?.invalidate()
+        pingTimer = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+    }
+
+    private func open() {
+        guard running else { return }
+        let t = api.webSocket()
+        task = t
+        t.resume()
+        receive(t)
+        DispatchQueue.main.async { [weak self] in
+            self?.pingTimer?.invalidate()
+            self?.pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
+                self?.task?.send(.string("ping")) { _ in }
+            }
+        }
+    }
+
+    private func receive(_ t: URLSessionWebSocketTask) {
+        t.receive { [weak self] result in
+            guard let self, t === self.task else { return }
+            switch result {
+            case .success(let message):
+                self.backoff = 1
+                if case .string(let s) = message, s == "pong" {} else { self.onNudge() }
+                self.receive(t)
+            case .failure:
+                self.task = nil
+                guard self.running else { return }
+                let delay = self.backoff
+                self.backoff = min(self.backoff * 2, 60)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.open() }
+            }
+        }
+    }
+}
