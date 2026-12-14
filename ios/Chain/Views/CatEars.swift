@@ -34,16 +34,3 @@ extension View {
         }
     }
 }
-
-/// Which chats show cat ears on this phone.
-enum CatEarChats {
-    private static let key = "catEarChats"
-    static func isOn(_ id: String) -> Bool {
-        (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(id)
-    }
-    static func set(_ on: Bool, for id: String) {
-        var ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
-        if on { ids.insert(id) } else { ids.remove(id) }
-        UserDefaults.standard.set(Array(ids), forKey: key)
-    }
-}

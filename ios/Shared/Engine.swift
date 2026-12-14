@@ -14,6 +14,7 @@ struct MessageBody: Codable {
     var emoji: String?
     var remove: Bool?           // a reaction being taken back
     var edited: Bool?
+    var catEars: Bool?          // a chat setting (type "settings"), shared by everyone in the chat
 
     static func text(_ s: String) -> MessageBody {
         MessageBody(id: UUID().uuidString, type: "text", text: s)
@@ -21,7 +22,7 @@ struct MessageBody: Codable {
 
     /// Text and photos (and deleted placeholders) appear in the timeline;
     /// reactions, edits and deletes only change other messages.
-    var isShown: Bool { type == "text" || type == "image" || type == "deleted" }
+    var isShown: Bool { type == "text" || type == "image" || type == "deleted" || type == "settings" }
 
     /// What a notification or conversation preview shows.
     var summary: String? {
@@ -29,6 +30,7 @@ struct MessageBody: Codable {
         case "image": if let t = text, !t.isEmpty { return "Photo: \(t)" } else { return "Photo" }
         case "text": return text
         case "deleted": return "Message deleted"
+        case "settings": return catEars == true ? "Turned on cat ears" : "Turned off cat ears"
         default: return nil
         }
     }
@@ -426,6 +428,12 @@ actor Engine {
     func sendTyping(_ typing: Bool, in conversationID: String) async {
         struct T: Encodable { var typing: Bool }
         let _: API.Ok? = try? await api.post("/v1/conversations/\(conversationID)/typing", T(typing: typing))
+    }
+
+    /// Changes a setting for everyone in the chat. The newest one wins.
+    func setCatEars(_ on: Bool, in conversationID: String) async throws {
+        let body = MessageBody(id: UUID().uuidString, type: "settings", catEars: on)
+        try await send(body, to: conversationID, push: false)
     }
 
     func edit(_ target: String, text: String, in conversationID: String) async throws {

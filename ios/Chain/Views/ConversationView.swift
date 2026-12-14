@@ -14,13 +14,17 @@ struct ConversationView: View {
     @State private var deleting: StoredMessage?
     @FocusState private var focused: Bool
     @State private var lastTypingSent: Date?
-    @State private var catEars = false
     @Environment(\.scenePhase) private var scenePhase
 
     static let quickReactions = ["❤️", "👍", "😂", "😮", "😢", "🙏"]
 
     private var isGroup: Bool {
         (Cache.conversations().first { $0.id == conversationID }?.memberUserIds.count ?? 2) > 2
+    }
+
+    /// The chat’s cat-ears setting: whatever its newest settings message says.
+    private var catEars: Bool {
+        messages.last { $0.decodedBody?.type == "settings" }?.decodedBody?.catEars == true
     }
 
     /// Messages that appear in the timeline, oldest first.
@@ -68,7 +72,7 @@ struct ConversationView: View {
 
     private func sendReceiptIfNeeded() {
         guard scenePhase == .active,
-              let newest = shown.last(where: { !$0.outgoing && $0.kind != "system" && $0.seq != nil })
+              let newest = shown.last(where: { !$0.outgoing && $0.kind != "system" && $0.seq != nil && $0.decodedBody?.type != "settings" })
         else { return }
         Task { await model.markRead(newest.localId, in: conversationID) }
     }
@@ -76,7 +80,7 @@ struct ConversationView: View {
     var body: some View {
         let visible = shown
         let reacts = reactions
-        let lastMine = visible.last(where: { $0.outgoing && $0.kind != "system" })
+        let lastMine = visible.last(where: { $0.outgoing && $0.kind != "system" && $0.decodedBody?.type != "settings" })
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 6) {
@@ -115,7 +119,7 @@ struct ConversationView: View {
                 Menu {
                     Toggle("Cat Ears", systemImage: "cat", isOn: Binding(
                         get: { catEars },
-                        set: { catEars = $0; CatEarChats.set($0, for: conversationID) }
+                        set: { on in Task { await model.setCatEars(on, in: conversationID) } }
                     ))
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -123,7 +127,6 @@ struct ConversationView: View {
                 .accessibilityLabel("Chat options")
             }
         }
-        .onAppear { catEars = CatEarChats.isOn(conversationID) }
         .task(id: model.revision) {
             messages = await model.messages(conversationID)
             sendReceiptIfNeeded()
@@ -182,7 +185,14 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func row(_ m: StoredMessage, previous: StoredMessage?, reactions: [ReactionSummary], readStatus: String?) -> some View {
-        if m.kind == "system" {
+        if m.decodedBody?.type == "settings" {
+            let who = m.outgoing ? "You" : model.directory.name(m.senderUserId)
+            Text("\(who) turned \(m.decodedBody?.catEars == true ? "on" : "off") cat ears")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+        } else if m.kind == "system" {
             Text(model.systemText(m) ?? "")
                 .font(.caption)
                 .foregroundStyle(.secondary)

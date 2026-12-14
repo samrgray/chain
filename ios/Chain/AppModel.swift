@@ -216,6 +216,14 @@ final class AppModel: ObservableObject {
         await reload()
     }
 
+    func setCatEars(_ on: Bool, in conversationID: String) async {
+        guard let engine else { return }
+        do { try await engine.setCatEars(on, in: conversationID) } catch {
+            errorMessage = "Not sent yet. Chain will retry."
+        }
+        await reload()
+    }
+
     func edit(_ target: String, text: String, in conversationID: String) async {
         guard let engine else { return }
         do { try await engine.edit(target, text: text, in: conversationID) } catch {
