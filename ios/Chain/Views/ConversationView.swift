@@ -14,6 +14,7 @@ struct ConversationView: View {
     @State private var deleting: StoredMessage?
     @FocusState private var focused: Bool
     @State private var lastTypingSent: Date?
+    @State private var catEars = false
     @Environment(\.scenePhase) private var scenePhase
 
     static let quickReactions = ["❤️", "👍", "😂", "😮", "😢", "🙏"]
@@ -109,6 +110,20 @@ struct ConversationView: View {
         .safeAreaInset(edge: .bottom) { composer }
         .navigationTitle(Cache.title(for: conversationID, me: model.userID))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Toggle("Cat Ears", systemImage: "cat", isOn: Binding(
+                        get: { catEars },
+                        set: { catEars = $0; CatEarChats.set($0, for: conversationID) }
+                    ))
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Chat options")
+            }
+        }
+        .onAppear { catEars = CatEarChats.isOn(conversationID) }
         .task(id: model.revision) {
             messages = await model.messages(conversationID)
             sendReceiptIfNeeded()
@@ -192,16 +207,20 @@ struct ConversationView: View {
                         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color(.separator)))
                 } else {
                     VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 4) {
+                        let bubbleColor = m.outgoing ? Color.accentColor : Color(.secondarySystemBackground)
                         if let image = body.image {
-                            PhotoBubble(ref: image).onTapGesture { viewing = image }
+                            PhotoBubble(ref: image)
+                                .onTapGesture { viewing = image }
+                                .catEars(catEars, color: Color(.secondarySystemBackground))
                         }
                         if let text = body.text, !text.isEmpty {
                             Text(text)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .foregroundStyle(m.outgoing ? Color.white : Color.primary)
-                                .background(m.outgoing ? Color.accentColor : Color(.secondarySystemBackground),
-                                            in: RoundedRectangle(cornerRadius: 18))
+                                .frame(minWidth: catEars ? 60 : nil)
+                                .background(bubbleColor, in: RoundedRectangle(cornerRadius: 18))
+                                .catEars(catEars && body.image == nil, color: bubbleColor)
                         }
                     }
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
