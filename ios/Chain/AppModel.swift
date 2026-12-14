@@ -101,12 +101,19 @@ final class AppModel: ObservableObject {
         guard let engine else { return }
         directory = Cache.directory()
         let me = userID
-        rows = await engine.summaries().map { s in
-            Row(id: s.id,
-                title: Cache.title(for: s.id, me: me),
-                preview: s.lastMessage.map { preview($0) } ?? "",
-                updatedAt: Date(timeIntervalSince1970: TimeInterval(s.updatedAt)))
+        var newRows: [Row] = []
+        for s in await engine.summaries() {
+            var last = s.lastMessage
+            if let m = last, m.kind != "system", m.decodedBody?.isShown != true {
+                // The newest entry is a reaction or edit: preview the newest real message.
+                last = await engine.messages(s.id, limit: 50).first { $0.kind == "system" || $0.decodedBody?.isShown == true }
+            }
+            newRows.append(Row(id: s.id,
+                               title: Cache.title(for: s.id, me: me),
+                               preview: last.map { preview($0) } ?? "",
+                               updatedAt: Date(timeIntervalSince1970: TimeInterval(s.updatedAt))))
         }
+        rows = newRows
         revision += 1
     }
 
@@ -162,6 +169,30 @@ final class AppModel: ObservableObject {
         return try await startConversation(with: [])
     }
 
+    func react(_ emoji: String, to target: String, remove: Bool, in conversationID: String) async {
+        guard let engine else { return }
+        do { try await engine.react(emoji, to: target, remove: remove, in: conversationID) } catch {
+            errorMessage = "Reaction not sent yet. Chain will retry."
+        }
+        await reload()
+    }
+
+    func edit(_ target: String, text: String, in conversationID: String) async {
+        guard let engine else { return }
+        do { try await engine.edit(target, text: text, in: conversationID) } catch {
+            errorMessage = "Edit not sent yet. Chain will retry."
+        }
+        await reload()
+    }
+
+    func delete(_ target: String, in conversationID: String) async {
+        guard let engine else { return }
+        do { try await engine.delete(target, in: conversationID) } catch {
+            errorMessage = "Delete not sent yet. Chain will retry."
+        }
+        await reload()
+    }
+
     func startConversation(with userIDs: [String]) async throws -> String {
         guard let engine else { throw EngineError.notSignedIn }
         let id = try await engine.createConversation(with: userIDs)
@@ -171,7 +202,7 @@ final class AppModel: ObservableObject {
 
     func messages(_ conversationID: String) async -> [StoredMessage] {
         guard let engine else { return [] }
-        let newestFirst = await engine.messages(conversationID)
+        let newestFirst = await engine.messages(conversationID, limit: 1000)
         return Array(newestFirst.reversed())
     }
 

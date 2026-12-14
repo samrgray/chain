@@ -4,21 +4,33 @@ import Foundation
 /// The app’s message body format (JSON inside each encrypted MLS message).
 struct MessageBody: Codable {
     var id: String
-    var type: String            // "text" | "image"
-    var text: String?           // message, or a photo’s caption
+    /// "text" | "image" — shown in the timeline
+    /// "reaction" | "edit" | "delete" — act on the message in `target`
+    /// "deleted" — what a deleted message is rewritten to
+    var type: String
+    var text: String?           // message, a photo’s caption, or an edit’s new text
     var image: ImageRef?
+    var target: String?         // the message a reaction, edit or delete applies to
+    var emoji: String?
+    var remove: Bool?           // a reaction being taken back
+    var edited: Bool?
 
     static func text(_ s: String) -> MessageBody {
         MessageBody(id: UUID().uuidString, type: "text", text: s)
     }
 
+    /// Text and photos (and deleted placeholders) appear in the timeline;
+    /// reactions, edits and deletes only change other messages.
+    var isShown: Bool { type == "text" || type == "image" || type == "deleted" }
+
     /// What a notification or conversation preview shows.
     var summary: String? {
-        if type == "image" {
-            if let t = text, !t.isEmpty { return "Photo: \(t)" }
-            return "Photo"
+        switch type {
+        case "image": if let t = text, !t.isEmpty { return "Photo: \(t)" } else { return "Photo" }
+        case "text": return text
+        case "deleted": return "Message deleted"
+        default: return nil
         }
-        return text
     }
 }
 
@@ -232,11 +244,35 @@ actor Engine {
             for m in page.messages {
                 guard let data = Data(base64Encoded: m.data) else { continue }
                 let outcome = try store.ingest(conversationId: id, seq: m.seq, own: m.own, sentAt: m.createdAt, data: data, ephemeral: false)
+                if case let .stored(message) = outcome { applyAction(message) }
                 outcomes.append(outcome)
             }
             if page.messages.count < 200 { break }
         }
         return outcomes
+    }
+
+    /// Applies an edit or delete to the message it targets, if it came from
+    /// that message’s sender. Deleting rewrites the stored body, so the
+    /// original no longer exists on this device.
+    func applyAction(_ m: StoredMessage) {
+        guard let action = m.decodedBody, let target = action.target,
+              action.type == "edit" || action.type == "delete",
+              let original = try? store.message(conversationId: m.conversationId, localId: target),
+              original.senderUserId == m.senderUserId,
+              var body = original.decodedBody, body.type != "deleted"
+        else { return }
+        if action.type == "edit" {
+            guard body.type == "text" || body.type == "image" else { return }
+            body.text = action.text
+            body.edited = true
+        } else {
+            if let image = body.image { Attachments.remove(image.blob) }
+            body = MessageBody(id: target, type: "deleted")
+        }
+        if let data = try? JSONEncoder().encode(body) {
+            _ = try? store.replaceBody(conversationId: m.conversationId, localId: target, body: data)
+        }
     }
 
     /// Decrypts a message carried in a push, but only if it’s the next one:
@@ -371,10 +407,31 @@ actor Engine {
     }
 
     func send(text: String, to conversationID: String) async throws {
-        let body = MessageBody.text(text)
+        try await send(MessageBody.text(text), to: conversationID, push: true)
+    }
+
+    func react(_ emoji: String, to target: String, remove: Bool, in conversationID: String) async throws {
+        let body = MessageBody(id: UUID().uuidString, type: "reaction", target: target, emoji: emoji, remove: remove)
+        try await send(body, to: conversationID, push: false)
+    }
+
+    func edit(_ target: String, text: String, in conversationID: String) async throws {
+        let body = MessageBody(id: UUID().uuidString, type: "edit", text: text, target: target)
+        try await send(body, to: conversationID, push: false)
+    }
+
+    func delete(_ target: String, in conversationID: String) async throws {
+        let body = MessageBody(id: UUID().uuidString, type: "delete", target: target)
+        try await send(body, to: conversationID, push: false)
+    }
+
+    /// Encrypts, stores our own copy (applying it if it’s an edit or delete),
+    /// and queues it for the relay. Reactions, edits and deletes are silent.
+    private func send(_ body: MessageBody, to conversationID: String, push: Bool) async throws {
         let data = try JSONEncoder().encode(body)
         let ciphertext = try store.encryptOutgoing(conversationId: conversationID, body: data, now: nowSeconds())
-        Outbox.add(.init(conversationID: conversationID, localID: body.id, data: ciphertext.base64EncodedString()))
+        if let mine = try? store.message(conversationId: conversationID, localId: body.id) { applyAction(mine) }
+        Outbox.add(.init(conversationID: conversationID, localID: body.id, data: ciphertext.base64EncodedString(), push: push))
         try await flushOutbox()
     }
 
@@ -391,10 +448,7 @@ actor Engine {
             image: ImageRef(blob: blobID, key: keyData.base64EncodedString(), width: width, height: height,
                             thumb: thumb?.base64EncodedString())
         )
-        let data = try JSONEncoder().encode(body)
-        let ciphertext = try store.encryptOutgoing(conversationId: conversationID, body: data, now: nowSeconds())
-        Outbox.add(.init(conversationID: conversationID, localID: body.id, data: ciphertext.base64EncodedString()))
-        try await flushOutbox()
+        try await send(body, to: conversationID, push: true)
     }
 
     /// The decrypted photo, from the local cache or downloaded and decrypted.
@@ -408,12 +462,12 @@ actor Engine {
     }
 
     func flushOutbox() async throws {
-        struct Post: Encodable { var kind: String; var epoch: UInt64; var data: String }
+        struct Post: Encodable { var kind: String; var epoch: UInt64; var data: String; var push: Bool }
         struct Posted: Decodable { var seq: UInt64 }
         for item in Outbox.items() {
             let epoch = (try? store.epoch(conversationId: item.conversationID)) ?? 0
             let posted: Posted = try await api.post("/v1/conversations/\(item.conversationID)/messages",
-                                                    Post(kind: "app", epoch: epoch, data: item.data))
+                                                    Post(kind: "app", epoch: epoch, data: item.data, push: item.push ?? true))
             try store.markSent(conversationId: item.conversationID, localId: item.localID, seq: posted.seq)
             Outbox.remove(item.localID)
         }
@@ -540,6 +594,7 @@ enum Attachments {
     }
     static func url(_ blob: String) -> URL { dir.appendingPathComponent(blob).appendingPathExtension("jpg") }
     static func cached(_ blob: String) -> Data? { try? Data(contentsOf: url(blob)) }
+    static func remove(_ blob: String) { try? FileManager.default.removeItem(at: url(blob)) }
     static func store(_ data: Data, for blob: String) {
         try? data.write(to: url(blob), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
@@ -547,7 +602,12 @@ enum Attachments {
 
 /// Encrypted messages waiting to reach the relay (sent while offline).
 enum Outbox {
-    struct Item: Codable { var conversationID: String; var localID: String; var data: String }
+    struct Item: Codable {
+        var conversationID: String
+        var localID: String
+        var data: String
+        var push: Bool? = true
+    }
     static func items() -> [Item] {
         (try? Data(contentsOf: Config.outboxFile)).flatMap { try? JSONDecoder().decode([Item].self, from: $0) } ?? []
     }

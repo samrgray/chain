@@ -252,6 +252,22 @@ impl ChainStore {
         Ok(())
     }
 
+    /// Rewrites a stored message’s body: applies an edit, or wipes a deleted
+    /// message so its original text no longer exists on this device (or in
+    /// later history backups). Returns false if there’s no such message.
+    pub fn replace_body(&self, conversation_id: String, local_id: String, body: Vec<u8>) -> Result<bool> {
+        let aad = format!("message:{}:{}", conversation_id, local_id);
+        let sealed = seal_with(&self.key, aad.as_bytes(), &body)?;
+        let conn = self.conn();
+        let n = conn
+            .execute(
+                "UPDATE messages SET body = ?1 WHERE conversation_id = ?2 AND local_id = ?3",
+                params![sealed, conversation_id, local_id],
+            )
+            .map_err(storage)?;
+        Ok(n > 0)
+    }
+
     pub fn last_seq(&self, conversation_id: String) -> Result<u64> {
         let conn = self.conn();
         let v: Option<i64> = conn

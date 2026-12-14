@@ -9,18 +9,49 @@ struct ConversationView: View {
     @State private var pickedPhoto: PhotosPickerItem?
     @State private var sendingPhoto = false
     @State private var viewing: ImageRef?
+    @State private var editing: StoredMessage?
+    @State private var pickingEmoji: StoredMessage?
+    @State private var deleting: StoredMessage?
     @FocusState private var focused: Bool
+
+    static let quickReactions = ["❤️", "👍", "😂", "😮", "😢", "🙏"]
 
     private var isGroup: Bool {
         (Cache.conversations().first { $0.id == conversationID }?.memberUserIds.count ?? 2) > 2
     }
 
+    /// Messages that appear in the timeline, oldest first.
+    private var shown: [StoredMessage] {
+        messages.filter { $0.kind == "system" || $0.decodedBody?.isShown == true }
+    }
+
+    /// Reactions per message: emoji → people, in the order first used. Each
+    /// person can add several emojis; a later “remove” takes one back.
+    private var reactions: [String: [ReactionSummary]] {
+        var byTarget: [String: [ReactionSummary]] = [:]
+        for m in messages {
+            guard let b = m.decodedBody, b.type == "reaction", let target = b.target, let emoji = b.emoji else { continue }
+            var list = byTarget[target] ?? []
+            if let i = list.firstIndex(where: { $0.emoji == emoji }) {
+                list[i].people.removeAll { $0 == m.senderUserId }
+                if b.remove != true { list[i].people.append(m.senderUserId) }
+                if list[i].people.isEmpty { list.remove(at: i) }
+            } else if b.remove != true {
+                list.append(ReactionSummary(emoji: emoji, people: [m.senderUserId]))
+            }
+            byTarget[target] = list
+        }
+        return byTarget
+    }
+
     var body: some View {
+        let visible = shown
+        let reacts = reactions
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 6) {
-                    ForEach(Array(messages.enumerated()), id: \.element.localId) { i, m in
-                        row(m, previous: i > 0 ? messages[i - 1] : nil)
+                    ForEach(Array(visible.enumerated()), id: \.element.localId) { i, m in
+                        row(m, previous: i > 0 ? visible[i - 1] : nil, reactions: reacts[m.localId] ?? [])
                             .id(m.localId)
                     }
                 }
@@ -29,7 +60,7 @@ struct ConversationView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.last?.localId) { _, id in
+            .onChange(of: visible.last?.localId) { _, id in
                 guard let id else { return }
                 withAnimation { proxy.scrollTo(id, anchor: .bottom) }
             }
@@ -39,6 +70,27 @@ struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.revision) { messages = await model.messages(conversationID) }
         .fullScreenCover(item: $viewing) { ref in PhotoViewer(ref: ref) }
+        .sheet(item: $editing) { m in
+            EditMessageView(original: m.decodedBody?.text ?? "", isCaption: m.decodedBody?.type == "image") { text in
+                Task { await model.edit(m.localId, text: text, in: conversationID) }
+            }
+        }
+        .sheet(item: $pickingEmoji) { m in
+            EmojiPickerView { emoji in
+                Task { await model.react(emoji, to: m.localId, remove: false, in: conversationID) }
+            }
+            .presentationDetents([.height(220)])
+        }
+        .confirmationDialog("Delete this message for everyone?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible) {
+            Button("Delete for Everyone", role: .destructive) {
+                if let m = deleting { Task { await model.delete(m.localId, in: conversationID) } }
+                deleting = nil
+            }
+        } message: {
+            Text("It’s removed from everyone’s devices.")
+        }
         .onChange(of: pickedPhoto) { _, item in
             guard let item else { return }
             pickedPhoto = nil
@@ -59,7 +111,7 @@ struct ConversationView: View {
     }
 
     @ViewBuilder
-    private func row(_ m: StoredMessage, previous: StoredMessage?) -> some View {
+    private func row(_ m: StoredMessage, previous: StoredMessage?, reactions: [ReactionSummary]) -> some View {
         if m.kind == "system" {
             Text(model.systemText(m) ?? "")
                 .font(.caption)
@@ -67,55 +119,71 @@ struct ConversationView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
-        } else if let body = m.decodedBody, let image = body.image {
+        } else if let body = m.decodedBody {
             let showName = isGroup && !m.outgoing && previous?.senderUserId != m.senderUserId
-            VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 4) {
+            VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 3) {
                 if showName {
                     Text(model.directory.name(m.senderUserId))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
                 }
-                PhotoBubble(ref: image)
-                    .onTapGesture { viewing = image }
-                if let caption = body.text, !caption.isEmpty {
-                    Text(caption)
+                if body.type == "deleted" {
+                    Text("Message deleted")
+                        .italic()
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .foregroundStyle(m.outgoing ? Color.white : Color.primary)
-                        .background(m.outgoing ? Color.accentColor : Color(.secondarySystemBackground),
-                                    in: RoundedRectangle(cornerRadius: 18))
+                        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color(.separator)))
+                } else {
+                    VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 4) {
+                        if let image = body.image {
+                            PhotoBubble(ref: image).onTapGesture { viewing = image }
+                        }
+                        if let text = body.text, !text.isEmpty {
+                            Text(text)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .foregroundStyle(m.outgoing ? Color.white : Color.primary)
+                                .background(m.outgoing ? Color.accentColor : Color(.secondarySystemBackground),
+                                            in: RoundedRectangle(cornerRadius: 18))
+                        }
+                    }
+                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
+                    .contextMenu { menu(for: m, body: body) }
+                }
+                if !reactions.isEmpty {
+                    ReactionChips(reactions: reactions, me: model.userID ?? "") { emoji, mine in
+                        Task { await model.react(emoji, to: m.localId, remove: mine, in: conversationID) }
+                    }
                 }
                 if m.outgoing && m.seq == nil {
                     Text("Sending…").font(.caption2).foregroundStyle(.secondary)
+                } else if body.edited == true && body.type != "deleted" {
+                    Text("Edited").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 4)
                 }
             }
             .frame(maxWidth: .infinity, alignment: m.outgoing ? .trailing : .leading)
             .padding(m.outgoing ? Edge.Set.leading : Edge.Set.trailing, 48)
             .padding(.top, showName ? 6 : 0)
-        } else if let text = m.decodedBody?.text {
-            let showName = isGroup && !m.outgoing && previous?.senderUserId != m.senderUserId
-            VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 2) {
-                if showName {
-                    Text(model.directory.name(m.senderUserId))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                }
-                Text(text)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(m.outgoing ? Color.white : Color.primary)
-                    .background(m.outgoing ? Color.accentColor : Color(.secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: 18))
-                    .textSelection(.enabled)
-                if m.outgoing && m.seq == nil {
-                    Text("Sending…").font(.caption2).foregroundStyle(.secondary)
-                }
+        }
+    }
+
+    @ViewBuilder
+    private func menu(for m: StoredMessage, body: MessageBody) -> some View {
+        ControlGroup {
+            ForEach(Self.quickReactions, id: \.self) { emoji in
+                Button(emoji) { Task { await model.react(emoji, to: m.localId, remove: false, in: conversationID) } }
             }
-            .frame(maxWidth: .infinity, alignment: m.outgoing ? .trailing : .leading)
-            .padding(m.outgoing ? Edge.Set.leading : Edge.Set.trailing, 48)
-            .padding(.top, showName ? 6 : 0)
+        }
+        .controlGroupStyle(.palette)
+        Button("More Reactions…", systemImage: "face.smiling") { pickingEmoji = m }
+        if let text = body.text, !text.isEmpty {
+            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+        }
+        if m.outgoing && m.seq != nil {
+            Button(body.type == "image" ? "Edit Caption" : "Edit", systemImage: "pencil") { editing = m }
+            Button("Delete", systemImage: "trash", role: .destructive) { deleting = m }
         }
     }
 
@@ -234,5 +302,114 @@ struct PhotoViewer: View {
             guard let engine = model.engine, let data = try? await engine.imageData(ref) else { return }
             image = UIImage(data: data)
         }
+    }
+}
+
+struct ReactionSummary: Hashable {
+    var emoji: String
+    var people: [String]
+}
+
+extension StoredMessage: Identifiable {
+    public var id: String { localId }
+}
+
+/// Reaction counts under a message; yours are highlighted. Tapping one adds
+/// that reaction, or removes it if it’s yours.
+struct ReactionChips: View {
+    let reactions: [ReactionSummary]
+    let me: String
+    let onTap: (String, Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(reactions, id: \.emoji) { r in
+                let mine = r.people.contains(me)
+                Button { onTap(r.emoji, mine) } label: {
+                    HStack(spacing: 3) {
+                        Text(r.emoji)
+                        if r.people.count > 1 { Text("\(r.people.count)").font(.caption.monospacedDigit()) }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(mine ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground), in: Capsule())
+                    .overlay(Capsule().strokeBorder(mine ? Color.accentColor : Color.clear))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+struct EditMessageView: View {
+    @Environment(\.dismiss) private var dismiss
+    let original: String
+    let isCaption: Bool
+    let onSave: (String) -> Void
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(isCaption ? "Caption" : "Message", text: $text, axis: .vertical)
+                    .lineLimit(1...10)
+            }
+            .navigationTitle(isCaption ? "Edit Caption" : "Edit Message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        onSave(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                        dismiss()
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines) == original
+                              || (!isCaption && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }
+            }
+            .onAppear { text = original }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+/// Any emoji: opens the keyboard; the first emoji typed is the reaction.
+struct EmojiPickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let onPick: (String) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Choose any emoji").font(.headline)
+            Text("Switch to the emoji keyboard with the globe or smiley key.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            TextField("", text: $text)
+                .font(.system(size: 40))
+                .multilineTextAlignment(.center)
+                .focused($focused)
+                .onChange(of: text) { _, new in
+                    if let emoji = new.first(where: \.isEmojiLike) {
+                        onPick(String(emoji))
+                        dismiss()
+                    } else if !new.isEmpty {
+                        text = ""
+                    }
+                }
+        }
+        .padding()
+        .onAppear { focused = true }
+    }
+}
+
+extension Character {
+    /// True for emoji (including ones built from several code points), false
+    /// for plain digits and symbols that merely can render as emoji.
+    var isEmojiLike: Bool {
+        guard let first = unicodeScalars.first else { return false }
+        return first.properties.isEmojiPresentation || (first.properties.isEmoji && unicodeScalars.count > 1)
     }
 }

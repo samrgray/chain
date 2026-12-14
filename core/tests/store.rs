@@ -90,6 +90,21 @@ fn app_and_extension_never_double_decrypt() {
 }
 
 #[test]
+fn replacing_a_body_rewrites_it_everywhere() {
+    let (sam, ana_app, ana_ext) = setup();
+    let m = sam.encrypt_outgoing("c".into(), body("m2", "secret"), 20).unwrap();
+    ana_app.ingest("c".into(), 2, false, 20, m, false).unwrap();
+
+    let wiped = serde_json::to_vec(&serde_json::json!({ "id": "m2", "type": "deleted" })).unwrap();
+    assert!(ana_app.replace_body("c".into(), "m2".into(), wiped).unwrap());
+    // The other handle (the extension) sees the change, and so does the backup.
+    let seen = ana_ext.message("c".into(), "m2".into()).unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&seen.body).contains("deleted"));
+    assert!(!String::from_utf8_lossy(&ana_app.export_history().unwrap()).contains("secret"));
+    assert!(!ana_app.replace_body("c".into(), "nope".into(), vec![]).unwrap());
+}
+
+#[test]
 fn garbage_advances_the_cursor_with_a_notice() {
     let (_sam, ana_app, _ext) = setup();
     match ana_app.ingest("c".into(), 2, false, 5, vec![1, 2, 3], false).unwrap() {
