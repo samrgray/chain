@@ -6,6 +6,9 @@ struct SettingsView: View {
     @State private var invite: String?
     @State private var error: String?
     @State private var pins = Pins.all()
+    @AppStorage(NotificationPreview.key, store: NotificationPreview.defaults) private var preview = NotificationPreview.full
+    @AppStorage(AppLock.enabledKey) private var lockEnabled = false
+    @AppStorage(AppLock.delayKey) private var lockDelay: Double = 0
 
     private var me: DirectoryUser? { model.directory.user(model.userID ?? "") }
     private var others: [DirectoryUser] {
@@ -18,6 +21,30 @@ struct SettingsView: View {
                 Section("You") {
                     LabeledContent("Name", value: Keychain.string(.displayName) ?? me?.displayName ?? "")
                     if let me { safetyNumber(me) }
+                }
+
+                Section {
+                    Picker("Notifications show", selection: $preview) {
+                        ForEach(NotificationPreview.allCases) { Text($0.label).tag($0) }
+                    }
+                    Toggle("Require \(AppLock.methodName)", isOn: Binding(
+                        get: { lockEnabled },
+                        set: { on in Task { await setLock(on) } }
+                    ))
+                    .disabled(!AppLock.available)
+                    if lockEnabled {
+                        Picker("Lock", selection: $lockDelay) {
+                            ForEach(AppLock.delays) { Text($0.label).tag($0.seconds) }
+                        }
+                    }
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    if !AppLock.available {
+                        Text("Set a passcode on this phone to use the app lock.")
+                    } else if lockEnabled {
+                        Text("Chain asks for \(AppLock.methodName) when you come back to it, and hides your conversations in the app switcher.")
+                    }
                 }
 
                 if let me {
@@ -90,6 +117,12 @@ struct SettingsView: View {
             Text("Safety number").font(.caption).foregroundStyle(.secondary)
             Text(number).font(.footnote.monospaced()).textSelection(.enabled)
         }
+    }
+
+    /// Turning the lock on or off both require proving it’s you.
+    private func setLock(_ on: Bool) async {
+        let reason = on ? "Turn on the app lock" : "Turn off the app lock"
+        if await AppLock.authenticate(reason) { lockEnabled = on }
     }
 
     private func makeInvite() async {

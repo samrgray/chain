@@ -4,10 +4,17 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        switch model.phase {
-        case .loading: Color(.systemBackground)
-        case .onboarding: OnboardingView()
-        case .ready: ConversationListView()
+        ZStack {
+            switch model.phase {
+            case .loading: Color(.systemBackground)
+            case .onboarding: OnboardingView()
+            case .ready: ConversationListView()
+            }
+            if model.locked && model.phase == .ready {
+                LockView()
+            } else if model.obscured && model.phase == .ready {
+                PrivacyCover()
+            }
         }
     }
 }

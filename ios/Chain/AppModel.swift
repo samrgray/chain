@@ -23,6 +23,12 @@ final class AppModel: ObservableObject {
     @Published var revision = 0
     /// Conversation to open (from a tapped notification).
     @Published var route: String?
+    /// App lock: `locked` blocks the app until Face ID or passcode;
+    /// `obscured` hides content in the app switcher.
+    @Published var locked = false
+    @Published var obscured = false
+    private var backgroundedAt: Date?
+    private var unlocking = false
     /// The conversation on screen, so its notifications stay quiet.
     var openConversation: String?
 
@@ -36,6 +42,7 @@ final class AppModel: ObservableObject {
 
     func start() {
         guard phase == .loading else { return }
+        if AppLock.enabled { locked = true }
         if let engine = Engine.load() {
             self.engine = engine
             phase = .ready
@@ -176,13 +183,33 @@ final class AppModel: ObservableObject {
 
     // MARK: Lifecycle and push
 
+    func unlock() async {
+        guard locked, !unlocking else { return }
+        unlocking = true
+        defer { unlocking = false }
+        if await AppLock.authenticate("Unlock Chain") { locked = false }
+    }
+
+    func becameInactive() {
+        if AppLock.enabled { obscured = true }
+    }
+
     func becameActive() {
+        obscured = false
+        if AppLock.enabled, let away = backgroundedAt, Date().timeIntervalSince(away) >= AppLock.delay {
+            locked = true
+        }
+        backgroundedAt = nil
         guard phase == .ready else { return }
         connect()
         nudge()
     }
 
     func enteredBackground() {
+        // The Face ID prompt makes the app inactive but never backgrounds it,
+        // so unlocking doesn’t re-lock.
+        if backgroundedAt == nil { backgroundedAt = Date() }
+        if AppLock.enabled { obscured = true }
         socket?.stop()
         guard let engine else { return }
         let id = UIApplication.shared.beginBackgroundTask(withName: "backup")

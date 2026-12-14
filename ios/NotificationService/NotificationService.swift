@@ -37,7 +37,12 @@ final class NotificationService: UNNotificationServiceExtension {
                 // The app may have decrypted it first.
                 message = await engine.messages(conversationID, limit: 50).first { $0.seq == seq }
             }
-            if let message, let text = message.decodedBody?.summary {
+            let preview = NotificationPreview.current
+            if preview == .none {
+                content.title = "Chain"
+                content.subtitle = ""
+                content.body = "New message"
+            } else if let message, let text = message.decodedBody?.summary {
                 let directory = Cache.directory()
                 let sender = directory.name(message.senderUserId)
                 let conv = Cache.conversations().first { $0.id == conversationID }
@@ -47,9 +52,9 @@ final class NotificationService: UNNotificationServiceExtension {
                 } else {
                     content.title = sender
                 }
-                content.body = text
+                content.body = preview == .full ? text : "New message"
                 // Show the photo itself in the notification when it downloads in time.
-                if let ref = message.decodedBody?.image,
+                if preview == .full, let ref = message.decodedBody?.image,
                    let data = try? await engine.imageData(ref) {
                     let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(ref.blob).jpg")
                     if (try? data.write(to: file)) != nil,

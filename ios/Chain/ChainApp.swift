@@ -17,7 +17,8 @@ struct ChainApp: App {
             switch phase {
             case .active: model.becameActive()
             case .background: model.enteredBackground()
-            default: break
+            case .inactive: model.becameInactive()
+            @unknown default: break
             }
         }
     }

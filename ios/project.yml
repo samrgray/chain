@@ -39,6 +39,8 @@ targets:
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Chain uses Face ID to unlock when you turn on the app lock.
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Chain sends photos you choose.
         # Chain uses standard encryption (MLS, RFC 9420). App Store Connect’s
         # questionnaire (standard algorithms, not on the App Store in France)
         # found no documentation needed, which this key records: NO means “no
