@@ -149,6 +149,12 @@ final class AppModel: ObservableObject {
         await reload()
     }
 
+    /// Opens your Note to Self, creating it the first time.
+    func noteToSelf() async throws -> String {
+        if let id = Cache.noteToSelfID(me: userID), let engine, await engine.isJoined(id) { return id }
+        return try await startConversation(with: [])
+    }
+
     func startConversation(with userIDs: [String]) async throws -> String {
         guard let engine else { throw EngineError.notSignedIn }
         let id = try await engine.createConversation(with: userIDs)

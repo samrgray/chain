@@ -90,6 +90,15 @@ struct NewConversationView: View {
         NavigationStack {
             List {
                 if let error { Text(error).foregroundStyle(.red) }
+                Section {
+                    Button {
+                        Task { await openNoteToSelf() }
+                    } label: {
+                        Label("Note to Self", systemImage: "note.text").foregroundStyle(.primary)
+                    }
+                    .disabled(working)
+                }
+                Section {
                 ForEach(people) { person in
                     Button {
                         if selected.contains(person.id) { selected.remove(person.id) } else { selected.insert(person.id) }
@@ -103,11 +112,16 @@ struct NewConversationView: View {
                         }
                     }
                 }
+                } header: {
+                    if !people.isEmpty { Text("People") }
+                }
             }
-            .overlay {
+            .safeAreaInset(edge: .bottom) {
                 if people.isEmpty {
-                    ContentUnavailableView("No one else yet", systemImage: "person.2",
-                                           description: Text("Invite people from Settings."))
+                    Text("No one else is on Chain yet. Invite people from Settings.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding()
                 }
             }
             .navigationTitle("New conversation")
@@ -120,6 +134,16 @@ struct NewConversationView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func openNoteToSelf() async {
+        working = true
+        defer { working = false }
+        do {
+            onCreated(try await model.noteToSelf())
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
     }
 

@@ -473,12 +473,17 @@ enum Cache {
         (try? Data(contentsOf: conversationsFile)).flatMap { try? API.decoder.decode([RemoteConversation].self, from: $0) } ?? []
     }
 
+    /// Your conversation with only yourself, if you’ve started one.
+    static func noteToSelfID(me: String?) -> String? {
+        conversations().first { $0.memberUserIds == [me ?? ""] }?.id
+    }
+
     /// “Ana” for one-on-one, “Ana, Jo” for groups; never includes yourself.
     static func title(for conversationID: String, me: String?) -> String {
         let directory = directory()
         guard let conv = conversations().first(where: { $0.id == conversationID }) else { return "Conversation" }
         let others = conv.memberUserIds.filter { $0 != me }.map { directory.name($0) }.sorted()
-        return others.isEmpty ? "Just you" : others.joined(separator: ", ")
+        return others.isEmpty ? "Note to Self" : others.joined(separator: ", ")
     }
 }
 
