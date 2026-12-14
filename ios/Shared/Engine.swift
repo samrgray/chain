@@ -1,14 +1,35 @@
+import CryptoKit
 import Foundation
 
 /// The app’s message body format (JSON inside each encrypted MLS message).
 struct MessageBody: Codable {
     var id: String
-    var type: String            // "text"
-    var text: String?
+    var type: String            // "text" | "image"
+    var text: String?           // message, or a photo’s caption
+    var image: ImageRef?
 
     static func text(_ s: String) -> MessageBody {
         MessageBody(id: UUID().uuidString, type: "text", text: s)
     }
+
+    /// What a notification or conversation preview shows.
+    var summary: String? {
+        if type == "image" {
+            if let t = text, !t.isEmpty { return "Photo: \(t)" }
+            return "Photo"
+        }
+        return text
+    }
+}
+
+/// A photo stored encrypted on the relay. The key never leaves the encrypted
+/// message, so the relay holds a file it can’t open.
+struct ImageRef: Codable, Hashable {
+    var blob: String            // relay blob ID
+    var key: String             // base64 AES-256-GCM key
+    var width: Int
+    var height: Int
+    var thumb: String?          // tiny base64 JPEG shown while the photo loads
 }
 
 /// Membership notices written by the core (kind == "system").
@@ -357,6 +378,35 @@ actor Engine {
         try await flushOutbox()
     }
 
+    /// Encrypts a prepared JPEG with a fresh key, uploads the ciphertext, then
+    /// sends a message that carries the key.
+    func send(image jpeg: Data, thumb: Data?, width: Int, height: Int, caption: String?, to conversationID: String) async throws {
+        let key = SymmetricKey(size: .bits256)
+        let sealed = try AES.GCM.seal(jpeg, using: key).combined!
+        let blobID = try await api.uploadBlob(sealed)
+        let keyData = key.withUnsafeBytes { Data($0) }
+        Attachments.store(jpeg, for: blobID)
+        let body = MessageBody(
+            id: UUID().uuidString, type: "image", text: caption,
+            image: ImageRef(blob: blobID, key: keyData.base64EncodedString(), width: width, height: height,
+                            thumb: thumb?.base64EncodedString())
+        )
+        let data = try JSONEncoder().encode(body)
+        let ciphertext = try store.encryptOutgoing(conversationId: conversationID, body: data, now: nowSeconds())
+        Outbox.add(.init(conversationID: conversationID, localID: body.id, data: ciphertext.base64EncodedString()))
+        try await flushOutbox()
+    }
+
+    /// The decrypted photo, from the local cache or downloaded and decrypted.
+    func imageData(_ ref: ImageRef) async throws -> Data {
+        if let cached = Attachments.cached(ref.blob) { return cached }
+        let sealed = try await api.downloadBlob(ref.blob)
+        guard let keyData = Data(base64Encoded: ref.key) else { throw EngineError.notSignedIn }
+        let jpeg = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: SymmetricKey(data: keyData))
+        Attachments.store(jpeg, for: ref.blob)
+        return jpeg
+    }
+
     func flushOutbox() async throws {
         struct Post: Encodable { var kind: String; var epoch: UInt64; var data: String }
         struct Posted: Decodable { var seq: UInt64 }
@@ -471,6 +521,22 @@ enum Pending {
     static func clear(_ id: String) {
         var map = defaults.dictionary(forKey: key) as? [String: Double] ?? [:]
         if map.removeValue(forKey: id) != nil { defaults.set(map, forKey: key) }
+    }
+}
+
+/// Decrypted photos, cached in the App Group so the extension’s downloads
+/// help the app. Files use iOS data protection; the cache can be cleared
+/// anytime because the encrypted originals stay on the relay.
+enum Attachments {
+    private static var dir: URL {
+        let d = Config.container.appendingPathComponent("Library/Caches/attachments", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    static func url(_ blob: String) -> URL { dir.appendingPathComponent(blob).appendingPathExtension("jpg") }
+    static func cached(_ blob: String) -> Data? { try? Data(contentsOf: url(blob)) }
+    static func store(_ data: Data, for blob: String) {
+        try? data.write(to: url(blob), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }
 

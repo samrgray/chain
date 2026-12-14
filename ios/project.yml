@@ -59,6 +59,9 @@ targets:
       path: NotificationService/Info.plist
       properties:
         CFBundleDisplayName: Chain
+        # Must match the app’s, or App Store Connect rejects the upload.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService

@@ -106,7 +106,7 @@ final class AppModel: ObservableObject {
     func nudge() { Task { await refresh() } }
 
     func preview(_ m: StoredMessage) -> String {
-        if let text = m.decodedBody?.text { return m.outgoing ? "You: \(text)" : text }
+        if let text = m.decodedBody?.summary { return m.outgoing ? "You: \(text)" : text }
         return systemText(m) ?? ""
     }
 
@@ -130,6 +130,21 @@ final class AppModel: ObservableObject {
         guard let engine else { return }
         do { try await engine.send(text: text, to: conversationID) } catch {
             errorMessage = "Not sent yet. Chain will retry when it can reach the server."
+        }
+        await reload()
+    }
+
+    func sendPhoto(_ data: Data, caption: String?, to conversationID: String) async {
+        guard let engine else { return }
+        guard let prepared = PhotoPrep.prepare(data) else {
+            errorMessage = "That photo couldn’t be read."
+            return
+        }
+        do {
+            try await engine.send(image: prepared.jpeg, thumb: prepared.thumb, width: prepared.width,
+                                  height: prepared.height, caption: caption, to: conversationID)
+        } catch {
+            errorMessage = "Photo not sent: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
         }
         await reload()
     }

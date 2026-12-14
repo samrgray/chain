@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 struct ConversationView: View {
@@ -5,6 +6,9 @@ struct ConversationView: View {
     let conversationID: String
     @State private var messages: [StoredMessage] = []
     @State private var draft = ""
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var sendingPhoto = false
+    @State private var viewing: ImageRef?
     @FocusState private var focused: Bool
 
     private var isGroup: Bool {
@@ -34,6 +38,22 @@ struct ConversationView: View {
         .navigationTitle(Cache.title(for: conversationID, me: model.userID))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.revision) { messages = await model.messages(conversationID) }
+        .fullScreenCover(item: $viewing) { ref in PhotoViewer(ref: ref) }
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            pickedPhoto = nil
+            Task {
+                sendingPhoto = true
+                defer { sendingPhoto = false }
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
+                    model.errorMessage = "That photo couldn’t be loaded."
+                    return
+                }
+                let caption = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                draft = ""
+                await model.sendPhoto(data, caption: caption.isEmpty ? nil : caption, to: conversationID)
+            }
+        }
         .onAppear { model.openConversation = conversationID }
         .onDisappear { if model.openConversation == conversationID { model.openConversation = nil } }
     }
@@ -47,6 +67,32 @@ struct ConversationView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
+        } else if let body = m.decodedBody, let image = body.image {
+            let showName = isGroup && !m.outgoing && previous?.senderUserId != m.senderUserId
+            VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 4) {
+                if showName {
+                    Text(model.directory.name(m.senderUserId))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                }
+                PhotoBubble(ref: image)
+                    .onTapGesture { viewing = image }
+                if let caption = body.text, !caption.isEmpty {
+                    Text(caption)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(m.outgoing ? Color.white : Color.primary)
+                        .background(m.outgoing ? Color.accentColor : Color(.secondarySystemBackground),
+                                    in: RoundedRectangle(cornerRadius: 18))
+                }
+                if m.outgoing && m.seq == nil {
+                    Text("Sending…").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: m.outgoing ? .trailing : .leading)
+            .padding(m.outgoing ? Edge.Set.leading : Edge.Set.trailing, 48)
+            .padding(.top, showName ? 6 : 0)
         } else if let text = m.decodedBody?.text {
             let showName = isGroup && !m.outgoing && previous?.senderUserId != m.senderUserId
             VStack(alignment: m.outgoing ? .trailing : .leading, spacing: 2) {
@@ -75,6 +121,15 @@ struct ConversationView: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            PhotosPicker(selection: $pickedPhoto, matching: .images, photoLibrary: .shared()) {
+                if sendingPhoto {
+                    ProgressView().frame(width: 32, height: 36)
+                } else {
+                    Image(systemName: "photo").font(.system(size: 22)).frame(width: 32, height: 36)
+                }
+            }
+            .disabled(sendingPhoto)
+            .accessibilityLabel("Send a photo")
             TextField("Message", text: $draft, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($focused)
@@ -95,5 +150,89 @@ struct ConversationView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+}
+
+extension ImageRef: Identifiable {
+    var id: String { blob }
+}
+
+/// A photo in the conversation: the tiny blurred thumbnail first, then the
+/// decrypted photo once it’s downloaded.
+struct PhotoBubble: View {
+    @EnvironmentObject private var model: AppModel
+    let ref: ImageRef
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    private var size: CGSize {
+        let maxW: CGFloat = 240, maxH: CGFloat = 320
+        let w = CGFloat(max(ref.width, 1)), h = CGFloat(max(ref.height, 1))
+        let s = min(maxW / w, maxH / h)
+        return CGSize(width: w * s, height: h * s)
+    }
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let thumb = ref.thumb.flatMap({ Data(base64Encoded: $0) }).flatMap(UIImage.init(data:)) {
+                Image(uiImage: thumb).resizable().scaledToFill().blur(radius: 8)
+                if failed {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.white)
+                } else {
+                    ProgressView().tint(.white)
+                }
+            } else {
+                Color(.secondarySystemBackground)
+                ProgressView()
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .task(id: ref.blob) {
+            guard image == nil, let engine = model.engine else { return }
+            if let data = try? await engine.imageData(ref), let img = UIImage(data: data) {
+                image = img
+            } else {
+                failed = true
+            }
+        }
+    }
+}
+
+struct PhotoViewer: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let ref: ImageRef
+    @State private var image: UIImage?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if let image {
+                        ShareLink(item: Image(uiImage: image), preview: SharePreview("Photo", image: Image(uiImage: image)))
+                    }
+                }
+            }
+            .toolbarBackground(.hidden, for: .navigationBar)
+        }
+        .preferredColorScheme(.dark)
+        .task {
+            guard let engine = model.engine, let data = try? await engine.imageData(ref) else { return }
+            image = UIImage(data: data)
+        }
     }
 }

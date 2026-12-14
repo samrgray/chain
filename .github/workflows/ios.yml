@@ -18,7 +18,9 @@ concurrency:
 
 jobs:
   testflight:
-    runs-on: macos-26
+    # Xcode 27 (iOS 27 SDK), which App Store Connect requires from April 2027.
+    # Same runner as Ligature; macos-26 stops at Xcode 26.
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
