@@ -5,7 +5,7 @@ import Foundation
 struct MessageBody: Codable {
     var id: String
     /// "text" | "image" — shown in the timeline
-    /// "reaction" | "edit" | "delete" — act on the message in `target`
+    /// "reaction" | "edit" | "delete" | "read" — refer to the message in `target`
     /// "deleted" — what a deleted message is rewritten to
     var type: String
     var text: String?           // message, a photo’s caption, or an edit’s new text
@@ -413,6 +413,19 @@ actor Engine {
     func react(_ emoji: String, to target: String, remove: Bool, in conversationID: String) async throws {
         let body = MessageBody(id: UUID().uuidString, type: "reaction", target: target, emoji: emoji, remove: remove)
         try await send(body, to: conversationID, push: false)
+    }
+
+    /// “I’ve read up to this message.” Stored, so people who were offline
+    /// still see it; silent, so it never notifies.
+    func markRead(_ target: String, in conversationID: String) async throws {
+        let body = MessageBody(id: UUID().uuidString, type: "read", target: target)
+        try await send(body, to: conversationID, push: false)
+    }
+
+    /// Typing indicators go only to members with Chain open, and aren’t stored.
+    func sendTyping(_ typing: Bool, in conversationID: String) async {
+        struct T: Encodable { var typing: Bool }
+        let _: API.Ok? = try? await api.post("/v1/conversations/\(conversationID)/typing", T(typing: typing))
     }
 
     func edit(_ target: String, text: String, in conversationID: String) async throws {

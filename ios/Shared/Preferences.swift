@@ -24,3 +24,24 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
         defaults.string(forKey: key).flatMap(NotificationPreview.init(rawValue:)) ?? .full
     }
 }
+
+/// Read receipts and typing indicators, both on unless turned off.
+enum ChatPrefs {
+    static let readReceiptsKey = "sendReadReceipts"
+    static let typingKey = "sendTypingIndicators"
+    static var sendReadReceipts: Bool { UserDefaults.standard.object(forKey: readReceiptsKey) as? Bool ?? true }
+    static var sendTyping: Bool { UserDefaults.standard.object(forKey: typingKey) as? Bool ?? true }
+}
+
+/// The last message we sent a read receipt for, per conversation.
+enum ReadMarks {
+    private static let key = "readMarks"
+    static func last(_ conversationID: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[conversationID]
+    }
+    static func set(_ localID: String, for conversationID: String) {
+        var map = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        map[conversationID] = localID
+        UserDefaults.standard.set(map, forKey: key)
+    }
+}

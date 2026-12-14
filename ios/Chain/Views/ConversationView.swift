@@ -13,6 +13,8 @@ struct ConversationView: View {
     @State private var pickingEmoji: StoredMessage?
     @State private var deleting: StoredMessage?
     @FocusState private var focused: Bool
+    @State private var lastTypingSent: Date?
+    @Environment(\.scenePhase) private var scenePhase
 
     static let quickReactions = ["❤️", "👍", "😂", "😮", "😢", "🙏"]
 
@@ -44,15 +46,54 @@ struct ConversationView: View {
         return byTarget
     }
 
+    /// For your newest sent message: who (other than you) has read it.
+    private func readers(of message: StoredMessage) -> [String] {
+        var position: [String: Int] = [:]
+        for (i, m) in messages.enumerated() { position[m.localId] = i }
+        guard let mine = position[message.localId] else { return [] }
+        var latest: [String: Int] = [:]
+        for m in messages where !m.outgoing {
+            guard let b = m.decodedBody, b.type == "read", let t = b.target, let p = position[t] else { continue }
+            latest[m.senderUserId] = max(latest[m.senderUserId] ?? -1, p)
+        }
+        return latest.filter { $0.value >= mine && $0.key != model.userID }.map(\.key)
+    }
+
+    private func readLine(_ ids: [String]) -> String? {
+        guard !ids.isEmpty else { return nil }
+        if !isGroup { return "Read" }
+        return "Read by " + ids.map { model.directory.name($0) }.sorted().joined(separator: ", ")
+    }
+
+    private func sendReceiptIfNeeded() {
+        guard scenePhase == .active,
+              let newest = shown.last(where: { !$0.outgoing && $0.kind != "system" && $0.seq != nil })
+        else { return }
+        Task { await model.markRead(newest.localId, in: conversationID) }
+    }
+
     var body: some View {
         let visible = shown
         let reacts = reactions
+        let lastMine = visible.last(where: { $0.outgoing && $0.kind != "system" })
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 6) {
                     ForEach(Array(visible.enumerated()), id: \.element.localId) { i, m in
-                        row(m, previous: i > 0 ? visible[i - 1] : nil, reactions: reacts[m.localId] ?? [])
+                        row(m, previous: i > 0 ? visible[i - 1] : nil, reactions: reacts[m.localId] ?? [],
+                            readStatus: m.localId == lastMine?.localId ? readLine(readers(of: m)) : nil)
                             .id(m.localId)
+                    }
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let names = model.typers(in: conversationID, at: context.date).map { model.directory.name($0) }
+                        if !names.isEmpty {
+                            Text(names.count == 1 ? "\(names[0]) is typing…" : "\(names.joined(separator: ", ")) are typing…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 2)
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -68,7 +109,21 @@ struct ConversationView: View {
         .safeAreaInset(edge: .bottom) { composer }
         .navigationTitle(Cache.title(for: conversationID, me: model.userID))
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: model.revision) { messages = await model.messages(conversationID) }
+        .task(id: model.revision) {
+            messages = await model.messages(conversationID)
+            sendReceiptIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { sendReceiptIfNeeded() } }
+        .onChange(of: draft) { _, text in
+            let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if empty {
+                if lastTypingSent != nil { model.setTyping(false, in: conversationID); lastTypingSent = nil }
+            } else if lastTypingSent.map({ Date().timeIntervalSince($0) > 3 }) ?? true {
+                model.setTyping(true, in: conversationID)
+                lastTypingSent = Date()
+            }
+        }
+        .onDisappear { if lastTypingSent != nil { model.setTyping(false, in: conversationID) } }
         .fullScreenCover(item: $viewing) { ref in PhotoViewer(ref: ref) }
         .sheet(item: $editing) { m in
             EditMessageView(original: m.decodedBody?.text ?? "", isCaption: m.decodedBody?.type == "image") { text in
@@ -111,7 +166,7 @@ struct ConversationView: View {
     }
 
     @ViewBuilder
-    private func row(_ m: StoredMessage, previous: StoredMessage?, reactions: [ReactionSummary]) -> some View {
+    private func row(_ m: StoredMessage, previous: StoredMessage?, reactions: [ReactionSummary], readStatus: String?) -> some View {
         if m.kind == "system" {
             Text(model.systemText(m) ?? "")
                 .font(.caption)
@@ -159,8 +214,11 @@ struct ConversationView: View {
                 }
                 if m.outgoing && m.seq == nil {
                     Text("Sending…").font(.caption2).foregroundStyle(.secondary)
-                } else if body.edited == true && body.type != "deleted" {
-                    Text("Edited").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 4)
+                } else {
+                    let notes = [body.edited == true && body.type != "deleted" ? "Edited" : nil, readStatus].compactMap { $0 }
+                    if !notes.isEmpty {
+                        Text(notes.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: m.outgoing ? .trailing : .leading)

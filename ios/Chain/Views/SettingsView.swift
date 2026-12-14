@@ -7,6 +7,8 @@ struct SettingsView: View {
     @State private var error: String?
     @State private var pins = Pins.all()
     @AppStorage(NotificationPreview.key, store: NotificationPreview.defaults) private var preview = NotificationPreview.full
+    @AppStorage(ChatPrefs.readReceiptsKey) private var readReceipts = true
+    @AppStorage(ChatPrefs.typingKey) private var typingIndicators = true
     @AppStorage(AppLock.enabledKey) private var lockEnabled = false
     @AppStorage(AppLock.delayKey) private var lockDelay: Double = 0
 
@@ -27,6 +29,8 @@ struct SettingsView: View {
                     Picker("Notifications show", selection: $preview) {
                         ForEach(NotificationPreview.allCases) { Text($0.label).tag($0) }
                     }
+                    Toggle("Send read receipts", isOn: $readReceipts)
+                    Toggle("Send typing indicators", isOn: $typingIndicators)
                     Toggle("Require \(AppLock.methodName)", isOn: Binding(
                         get: { lockEnabled },
                         set: { on in Task { await setLock(on) } }

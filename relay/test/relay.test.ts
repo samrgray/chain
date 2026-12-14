@@ -292,6 +292,20 @@ describe("live connection", () => {
     ws.close();
   });
 
+  it("forwards typing indicators to connected members without storing them", async () => {
+    const { samToken, anaToken } = await twoPeople();
+    await call("POST", "/v1/conversations", { conversation_id: "conv-typing01", member_user_ids: ["user-ana-0001"] }, samToken);
+    const res = await SELF.fetch(`${BASE}/v1/connect`, { headers: { Upgrade: "websocket", authorization: `Bearer ${anaToken}` } });
+    const ws = res.webSocket!;
+    ws.accept();
+    const got = new Promise<string>((resolve) => ws.addEventListener("message", (e) => resolve(e.data as string)));
+    expect((await call("POST", "/v1/conversations/conv-typing01/typing", { typing: true }, samToken)).status).toBe(200);
+    expect(JSON.parse(await got)).toEqual({ type: "typing", conversation_id: "conv-typing01", user_id: "user-sam-0001", typing: true });
+    ws.close();
+    const log = await call("GET", "/v1/conversations/conv-typing01/messages?after=0", undefined, anaToken);
+    expect(log.body.messages).toHaveLength(0);
+  });
+
   it("rejects connections without a valid token", async () => {
     const res = await SELF.fetch(`${BASE}/v1/connect`, { headers: { Upgrade: "websocket", authorization: "Bearer nope" } });
     expect(res.status).toBe(401);

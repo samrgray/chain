@@ -421,6 +421,24 @@ route("GET", "/v1/conversations/([A-Za-z0-9_-]+)/messages", true, async (req, en
   });
 });
 
+// Typing indicators: forwarded to members’ open connections, never stored or
+// pushed. They carry no content, only whether someone is typing.
+route("POST", "/v1/conversations/([A-Za-z0-9_-]+)/typing", true, async (req, env, ctx, [id], d) => {
+  await requireMember(env, id, d!.user_id);
+  const body = await readJson(req);
+  const typing = body.typing === true;
+  const devices = await memberDevices(env, id);
+  const msg = JSON.stringify({ type: "typing", conversation_id: id, user_id: d!.user_id, typing });
+  ctx.waitUntil(
+    Promise.all(
+      devices
+        .filter((x) => x.device_id !== d!.id)
+        .map((x) => env.MAILBOX.get(env.MAILBOX.idFromName(x.device_id)).notify(msg).catch(() => 0)),
+    ),
+  );
+  return json({ ok: true });
+});
+
 route("GET", "/v1/welcomes", true, async (_req, env, _ctx, _p, d) => {
   const rows = await env.DB.prepare("SELECT id, conversation_id, seq, data, created_at FROM welcomes WHERE device_id = ? ORDER BY id")
     .bind(d!.id)

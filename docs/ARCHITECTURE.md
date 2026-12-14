@@ -38,3 +38,8 @@
 - Expo (React Native) UI; a local Expo module in Swift wraps the UniFFI bindings to the Rust core, built as a static-library XCFramework.
 - Notification Service Extension (via `@bacons/apple-targets`) links the same core, fetches the message if the push didn’t carry it, ingests it into the shared store, and replaces “New message” with the sender and text.
 - Built on GitHub Actions macOS runners and uploaded to TestFlight, like The Future and Ligature.
+
+## Reactions, edits, deletes, read receipts, typing
+
+- Reactions, edits, deletes and read receipts are ordinary MLS application messages (`type` plus a `target` message ID), sent with `push: false`. Every device checks that an edit or delete comes from the original sender, then rewrites the stored body (`ChainStore.replace_body`), so a deleted message’s content is gone from the device and later backups.
+- Typing indicators are the one thing not end-to-end encrypted: `POST /v1/conversations/:id/typing` forwards `{typing: true|false}` to members’ open connections and stores nothing. They carry no content; the relay already sees who posts to which conversation and when, so they add little it couldn’t infer.

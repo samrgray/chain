@@ -29,6 +29,8 @@ final class AppModel: ObservableObject {
     @Published var obscured = false
     private var backgroundedAt: Date?
     private var unlocking = false
+    /// Who’s typing: conversation → person → when the indicator expires.
+    @Published var typing: [String: [String: Date]] = [:]
     /// The conversation on screen, so its notifications stay quiet.
     var openConversation: String?
 
@@ -118,6 +120,43 @@ final class AppModel: ObservableObject {
     }
 
     func nudge() { Task { await refresh() } }
+
+    private func handleLive(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nudge() }
+        if obj["type"] as? String == "typing",
+           let conv = obj["conversation_id"] as? String, let user = obj["user_id"] as? String {
+            if obj["typing"] as? Bool == true {
+                typing[conv, default: [:]][user] = Date().addingTimeInterval(8)
+            } else {
+                typing[conv]?[user] = nil
+            }
+            return
+        }
+        if obj["type"] as? String == "message", let conv = obj["conversation_id"] as? String {
+            // A new message usually ends someone’s typing; they’ll re-signal if not.
+            typing[conv] = nil
+        }
+        nudge()
+    }
+
+    func typers(in conversationID: String, at now: Date) -> [String] {
+        (typing[conversationID] ?? [:]).filter { $0.value > now && $0.key != userID }.map(\.key).sorted()
+    }
+
+    func setTyping(_ isTyping: Bool, in conversationID: String) {
+        guard ChatPrefs.sendTyping, let engine else { return }
+        Task { await engine.sendTyping(isTyping, in: conversationID) }
+    }
+
+    /// Sends a read receipt for the newest incoming message, once.
+    func markRead(_ localID: String, in conversationID: String) async {
+        guard ChatPrefs.sendReadReceipts, let engine, ReadMarks.last(conversationID) != localID else { return }
+        ReadMarks.set(localID, for: conversationID)
+        try? await engine.markRead(localID, in: conversationID)
+        await reload()
+    }
 
     func preview(_ m: StoredMessage) -> String {
         if let text = m.decodedBody?.summary { return m.outgoing ? "You: \(text)" : text }
@@ -253,8 +292,8 @@ final class AppModel: ObservableObject {
     private func connect() {
         guard let engine else { return }
         if socket == nil {
-            socket = LiveSocket(api: engine.api) { [weak self] in
-                Task { @MainActor in self?.nudge() }
+            socket = LiveSocket(api: engine.api) { [weak self] text in
+                Task { @MainActor in self?.handleLive(text) }
             }
         }
         socket?.start()
@@ -275,15 +314,15 @@ final class AppModel: ObservableObject {
 /// and the app syncs. Reconnects with backoff; pings keep it alive.
 final class LiveSocket: @unchecked Sendable {
     private let api: API
-    private let onNudge: () -> Void
+    private let onMessage: (String) -> Void
     private var task: URLSessionWebSocketTask?
     private var running = false
     private var backoff: TimeInterval = 1
     private var pingTimer: Timer?
 
-    init(api: API, onNudge: @escaping () -> Void) {
+    init(api: API, onMessage: @escaping (String) -> Void) {
         self.api = api
-        self.onNudge = onNudge
+        self.onMessage = onMessage
     }
 
     func start() {
@@ -320,7 +359,11 @@ final class LiveSocket: @unchecked Sendable {
             switch result {
             case .success(let message):
                 self.backoff = 1
-                if case .string(let s) = message, s == "pong" {} else { self.onNudge() }
+                switch message {
+                case .string(let s) where s == "pong": break
+                case .string(let s): self.onMessage(s)
+                default: self.onMessage("")
+                }
                 self.receive(t)
             case .failure:
                 self.task = nil
